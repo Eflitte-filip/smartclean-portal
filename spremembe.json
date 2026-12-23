@@ -1,5 +1,20 @@
 [
  {
+  "v": "5.18",
+  "d": "2026-12-23",
+  "c": "2026-12-23T23:07:05+01:00",
+  "t": [
+   "Videz celotnega portala je poenoten: seznami imajo povsod enako visoke vrstice, vsak podatek je izpisan enkrat, barva pomeni samo stanje.",
+   "Okna za spremni list, stranko, zaposlenega in uporabnika: zgoraj ime, pod njim podatki v vrsticah, na koncu gumbi. Izbriši je povsod rdeč.",
+   "Uporabniki: vloga je izbirnik, dostopi do aplikacij in račun so stikala. Vloge, Dnevnik in Konzola so zavihki.",
+   "Statistika: povzetek v eni kartici, stolpci s poudarjenim tekočim obdobjem, Promet po strankah pokaže prvih pet in po kliku vse. Na ležeči tablici je delež teže spet cel (prej je kartico raztegnil v višino).",
+   "Gorivo: povzetek na vrhu in preglednejša tabela, tudi na telefonu.",
+   "Nastavitve, Moj račun in Konzola so urejeni v vrstice z ukazom na desni.",
+   "Prisotnost: zaposleni so prikazani enako kot drugi seznami, gumb Nov zaposleni je v glavi strani. Pri vnosu ur je skupni čas ob gumbu Shrani.",
+   "Telefon: v spremnem listu, fakturi, ceniku in pri uporabnikih ni več odrezanih napisov, gumbi v oknih so v dveh stolpcih."
+  ]
+ },
+ {
   "v": "5.17",
   "d": "2026-11-23",
   "c": "2026-11-23T22:59:07+01:00",
