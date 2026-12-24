@@ -943,7 +943,7 @@
     OSEBJE = false,
     MOJEPODJETJE = null;
   var MOJPROFIL = {};
-  var APP_VERZIJA = '5.20 · BETA';
+  var APP_VERZIJA = '5.21 · BETA';
   // stran in koda iste različice; sicer (objava v teku, star predpomnilnik) enkrat znova na različico — brez zanke
   (function () {
     var v = APP_VERZIJA.split(' ')[0], k = 'sc-stara-stran';
@@ -9772,7 +9772,7 @@
     function skupina(kdaj, id) {
       var g = skupine[kdaj] || [], glava = g.filter(function (d) { return d.id === id; })[0]; if (!glava) return [];
       if (!glava.je_mapa) return [glava];
-      var p = dokPotMape(glava); return g.filter(function (d) { return d.id === id || (d.mapa || '') === p || (d.mapa || '').indexOf(p + '/') === 0; });
+      var p = dokPotMape(glava); return [glava].concat(g.filter(function (d) { return d.id !== id && ((d.mapa || '') === p || (d.mapa || '').indexOf(p + '/') === 0); }));   // mapa prva: po njej sprašujeta potrditev in obnova
     }
     box.querySelectorAll('[data-obnovi]').forEach(function (b) { b.addEventListener('click', function () { dokObnovi(skupina(b.dataset.obnovi, b.dataset.id)); }); });
     box.querySelectorAll('[data-dokoncno]').forEach(function (b) { b.addEventListener('click', function () { dokIzbrisiDokoncno(skupina(b.dataset.dokoncno, b.dataset.id)); }); });
