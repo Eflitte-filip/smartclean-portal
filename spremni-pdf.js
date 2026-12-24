@@ -38,18 +38,16 @@
     });
     return out;
   }
-  // Glava tabele (.sc-table th): stolpci [{t, x, align}] ; vrne y pod črto.
+  // Glava tabele (.sc-table th): stolpci [{t, x, align, v (px, privzeto 10)}] ; vrne y pod črto.
   function dpdfTabGlava(doc, y, stolpci) {
-    var fs = 9 * PT, osn = y + 0.878 * fs + 0.5;
-    stolpci.forEach(function (c) { doc.text(c.x, osn, String(c.t).toUpperCase(), { size: fs, bold: true, spacing: 0.09, align: c.align || 'left', color: DPDF.INK }); });
-    var yl = y + 9 * 1.2 * PT + 8 * PT;
+    stolpci.forEach(function (c) { var fs = (c.v || 10) * PT; doc.text(c.x, dpdfOsnova(y, fs, 12 * PT), String(c.t), { size: fs, bold: true, align: c.align || 'left', color: DPDF.INK }); });
+    var yl = y + 12 * PT + 7 * PT;
     doc.line(DPDF.M, yl + 0.56, doc.W - DPDF.M, yl + 0.56, { width: 1.5 * PT, color: DPDF.INK });
     return yl + 1.5 * PT;
   }
   var DPDF_VRSTA = 26 * PT;   // td: 15 px + 2 × 5 px + 1 px črta
-  function dpdfTabVrsta(doc, y, celice) {
-    var fs = 10 * PT, osn = dpdfOsnova(y + 5 * PT, fs, 15 * PT);
-    celice.forEach(function (c) { doc.text(c.x, osn, c.t, { size: fs, weight: c.w || 400, bold: c.w === 700, align: c.align || 'left', color: DPDF.INK }); });
+  function dpdfTabVrsta(doc, y, celice) {   // c.v = velikost pisave v px (privzeto 10)
+    celice.forEach(function (c) { var fs = (c.v || 10) * PT; doc.text(c.x, dpdfOsnova(y + 5 * PT, fs, 15 * PT), c.t, { size: fs, weight: c.w || 400, bold: c.w === 700, align: c.align || 'left', color: DPDF.INK }); });
     var yl = y + 25 * PT;
     doc.line(DPDF.M, yl + 0.37, doc.W - DPDF.M, yl + 0.37, { width: 1 * PT, color: DPDF.CRTA });
     return yl + 1 * PT;
@@ -78,35 +76,32 @@
   function dpdfNovaStran(doc) { doc.addPage(); return DPDF.M; }
   function dpdfProstor(doc, y, potrebno) { return y + potrebno <= doc.H - DPDF.SP; }
 
-  // Okvir naročnika (.sc-box.sc-client): ime podčrtano; pod njim naslov in podatki; desno (neobvezno) »Podpis:«.
-  function dpdfNarocnik(doc, y, naziv, nazivSek, vrstice, podpis) {
-    var M = DPDF.M, R = doc.W - M, x = M + 14 * PT, fs = 12 * PT, lh = 12 * 1.2 * PT;
-    var h = 10 * PT + lh;
-    vrstice.forEach(function (v) { h += v.razmik + 11 * 1.2 * PT; });
-    h += 10 * PT;
+  // Okvir naročnika (.sc-box.sc-client): siva oznaka, krepko ime, pod njim podatki (predolge vrstice se prelomijo);
+  // desno (neobvezno) prostor za podpis 72 × 24 mm. vrstice: [{ t, razmik }], oznaka privzeto »Naročnik storitve«.
+  var MM = 72 / 25.4, PODPIS_S = 72 * MM, PODPIS_V = 24 * MM;
+  function dpdfNarocnik(doc, y, naziv, nazivSek, vrstice, podpis, oznaka) {
+    var M = DPDF.M, R = doc.W - M, x = M + 14 * PT, sir = R - 14 * PT - x - (podpis ? PODPIS_S + 14 * PT : 0);
+    var deli = [{ v: [oznaka || 'Naročnik storitve'], fs: 10, lh: 12, r: 0 }, { v: dpdfVrstice(doc, naziv, 13 * PT, sir, { bold: true }), fs: 13, lh: 16, r: 3 * PT, k: true }];
+    (nazivSek ? [{ t: nazivSek, razmik: 3 * PT }] : []).concat(vrstice || []).forEach(function (v) { deli.push({ v: dpdfVrstice(doc, v.t, 11 * PT, sir), fs: 11, lh: 14, r: v.razmik }); });
+    var h = 20 * PT; deli.forEach(function (d) { h += d.r + d.v.length * d.lh * PT; });
+    if (podpis && h < PODPIS_V) h = PODPIS_V;
     dpdfOkvir(doc, y, h);
-    var osn = dpdfOsnova(y + 10 * PT, fs, lh);
-    var w1 = doc.text(x, osn, 'Naročnik storitve: ', { size: fs, bold: true, color: DPDF.INK });
-    var xi = x + w1 + 2 * PT, wi = doc.text(xi, osn, naziv, { size: fs, bold: true, color: DPDF.INK });
-    doc.line(xi - 2 * PT, osn + 3.3, xi + wi + 2 * PT, osn + 3.3, { width: 2 * PT, color: DPDF.INK });
-    if (nazivSek) doc.text(xi + wi + 6 * PT, osn, '(' + nazivSek + ')', { size: fs * 0.85, color: DPDF.SIVA2 });
-    var yy = y + 10 * PT + lh;
-    vrstice.forEach(function (v) {
-      yy += v.razmik;
-      doc.text(x, dpdfOsnova(yy, 11 * PT, 11 * 1.2 * PT), v.t, { size: 11 * PT, color: DPDF.SIVA });
-      yy += 11 * 1.2 * PT;
+    var yy = y + 10 * PT;
+    deli.forEach(function (d) {
+      yy += d.r;
+      d.v.forEach(function (t) { doc.text(x, dpdfOsnova(yy, d.fs * PT, d.lh * PT), t, d.k ? { size: d.fs * PT, bold: true, color: DPDF.INK } : { size: d.fs * PT, color: DPDF.SIVA }); yy += d.lh * PT; });
     });
     if (podpis) {
-      var xs = R - 14 * PT - 110 * PT;
+      var xs = R - 14 * PT - PODPIS_S;
       doc.line(xs, y + 10 * PT, xs, y + h - 10 * PT, { width: 1 * PT, color: DPDF.OKVIR });
-      doc.text(xs + 16 * PT, osn, 'Podpis:', { size: fs, weight: 600, color: DPDF.SIVA });
+      doc.text(xs + 14 * PT, dpdfOsnova(y + 10 * PT, 10 * PT, 12 * PT), 'Podpis', { size: 10 * PT, color: DPDF.SIVA });
     }
     return y + h + 10 * PT;
   }
 
-  // En spremni list na trenutni strani. p (že oblikovano besedilo — portal in aplikacija imata
-  // vsak svoja polja): { stevilka, naziv, nazivSek, oddaja, postavke: [{ naziv, kosov }],
-  // kg (besedilo ali ''), opomba ('' = brez) }
+  // En spremni list na trenutni strani. p (že oblikovano besedilo — portal, tablica in C72 imajo
+  // vsak svoja polja): { stevilka, naziv, nazivSek, naslov, oddaja, postavke: [{ naziv, kosov }],
+  // skupaj (vsota kosov ali ''), kg (besedilo ali ''), opomba ('' = brez) }
   function stran(doc, p) {
     var items = p.postavke || [];
     var M = DPDF.M, R = doc.W - M;
@@ -117,19 +112,24 @@
     var w0 = doc.text(M + 14 * PT, osn, 'Št. spremnega lista: ', { size: 13 * PT, bold: true, color: DPDF.INK });
     doc.text(M + 14 * PT + w0, osn, p.stevilka || '—', { size: 13 * PT, bold: true, spacing: 0.01, color: DPDF.INK });
     y += h + 10 * PT;
-    y = dpdfNarocnik(doc, y, p.naziv || '—', p.nazivSek || '', [{ t: p.oddaja, razmik: 10 * PT }], true);
-    var cQ = M + (R - M) * 0.83;   // sredina stolpca »Oddaja« (34 % širine)
-    var st = [{ t: 'Naziv Artikla', x: M + 8 * PT }, { t: 'Oddaja (št. kosov)', x: cQ, align: 'center' }];
-    y += 4 * PT; y = dpdfTabGlava(doc, y, st);
+    y = dpdfNarocnik(doc, y, p.naziv || '—', p.nazivSek || '', (p.naslov ? [{ t: p.naslov, razmik: 3 * PT }] : []).concat([{ t: p.oddaja, razmik: 8 * PT }]), true);
+    var xL = M + 8 * PT, xD = R - 8 * PT, sk = [];
+    if (p.skupaj) sk.push(['Skupaj', p.skupaj]);
+    if (p.kg) sk.push(['Teža perila', p.kg]);
+    var st = [{ t: 'Naziv artikla', x: xL, v: 11 }, { t: 'Kosov', x: xD, align: 'right', v: 11 }];
+    y += 8 * PT; y = dpdfTabGlava(doc, y, st);
     y = dpdfTabela(doc, y, st, items.length ? items.map(function (x) {
-      return [{ t: x.naziv, x: M + 8 * PT, w: 600 }, { t: x.kosov, x: cQ, align: 'center', w: 700 }];
-    }) : [[{ t: 'Ni postavk', x: M + 8 * PT }]], p.kg ? 26 : 0, 'Spremni list ' + (p.stevilka || ''));
-    if (p.kg) {
-      y += 12 * PT; if (!dpdfProstor(doc, y, 20)) y = dpdfNovaStran(doc);
-      var o2 = dpdfOsnova(y, 12 * PT, 12 * 1.2 * PT), vv = p.kg;
-      var wv = doc.text(R, o2, vv, { size: 12 * PT, bold: true, align: 'right', color: DPDF.INK });
-      doc.text(R - wv, o2, 'Skupaj teža perila: ', { size: 12 * PT, weight: 600, align: 'right', color: DPDF.INK });
-      y += 12 * 1.2 * PT;
+      return [{ t: x.naziv, x: xL, w: 600, v: 12 }, { t: x.kosov, x: xD, align: 'right', w: 700, v: 12 }];
+    }) : [[{ t: 'Ni postavk', x: xL, v: 12 }]], sk.length ? (8 + sk.length * 22) * PT : 0, 'Spremni list ' + (p.stevilka || ''));
+    if (sk.length) {   // vsota (tr.sk) in teža (tr.sk2)
+      doc.line(M, y - 0.4, R, y - 0.4, { width: 1.5 * PT, color: DPDF.INK });
+      y += 3 * PT;
+      sk.forEach(function (v) {
+        var os = dpdfOsnova(y + 5 * PT, 12 * PT, 15 * PT);
+        doc.text(xL, os, v[0], { size: 12 * PT, bold: true, color: DPDF.INK });
+        doc.text(xD, os, v[1], { size: 12 * PT, bold: true, align: 'right', color: DPDF.INK });
+        y += 22 * PT;
+      });
     }
     // Tiska se SAMO opomba za stranko (interna ostane v portalu).
     if (p.opomba) {

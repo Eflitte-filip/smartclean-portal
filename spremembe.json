@@ -1,5 +1,21 @@
 [
  {
+  "v": "5.19",
+  "d": "2026-12-24",
+  "c": "2026-12-24T01:22:54+01:00",
+  "t": [
+   "Po vsakem izbrisu je v sporočilu gumb Razveljavi. Izbrisane stranke in artikle lahko 30 dni obnoviš na dnu seznama.",
+   "Okno stranke vodi naravnost do njenih spremnih listov, fakture za tekoči mesec in odprtih reklamacij.",
+   "Spremni listi: gumb Nepotrjeni pokaže samo liste, ki še čakajo na potrditev. Tudi potrditev lahko razveljaviš.",
+   "Vsi tiskani dokumenti imajo enotno postavitev, z naslovom stranke in skupnim številom kosov.",
+   "Obrazci: napaka je izpisana ob polju, ki ga je treba popraviti.",
+   "Cenik: Enter shrani vrstico, Esc jo prekliče. Napol vpisana cena se ne izgubi več, ko se cenik osveži.",
+   "Statistika: izbira obdobja je ob zavihkih, stolpci grafa so na telefonu enako široki in se ne prekrivajo.",
+   "Zaposleni v portalu vidijo svoje ure. Urejeni so tudi pogled za stranke, prijava in aktivacija računa.",
+   "Nastavitve, Aplikacije: izpisana je pravilna različica aplikacije za C72."
+  ]
+ },
+ {
   "v": "5.18",
   "d": "2026-12-23",
   "c": "2026-12-23T23:07:05+01:00",

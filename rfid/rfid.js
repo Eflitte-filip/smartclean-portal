@@ -132,8 +132,8 @@
   function sklonKosov(n) { var m = n % 100; return stevilo(n) + ' ' + (m === 1 ? 'kos' : m === 2 ? 'kosa' : (m === 3 || m === 4) ? 'kosi' : 'kosov'); }
   function sklonStrank(n) { var m = n % 100; return stevilo(n) + ' ' + (m === 1 ? 'stranka' : m === 2 ? 'stranki' : (m === 3 || m === 4) ? 'stranke' : 'strank'); }
   function sklonListov(n) { var m = n % 100; return stevilo(n) + ' ' + (m === 1 ? 'spremni list' : m === 2 ? 'spremna lista' : (m === 3 || m === 4) ? 'spremni listi' : 'spremnih listov'); }
-  function datumCas(ts) { return ts ? new Date(ts).toLocaleDateString('sl-SI', { day: '2-digit', month: '2-digit', year: 'numeric' }) : ''; }
-  function datumDan(d) { return d ? new Date(String(d).slice(0, 10) + 'T00:00:00').toLocaleDateString('sl-SI', { day: '2-digit', month: '2-digit', year: 'numeric' }) : '—'; }
+  function datumCas(ts) { return ts ? new Date(ts).toLocaleDateString('sl-SI', { day: 'numeric', month: 'numeric', year: 'numeric' }) : ''; }
+  function datumDan(d) { return d ? new Date(String(d).slice(0, 10) + 'T00:00:00').toLocaleDateString('sl-SI', { day: 'numeric', month: 'numeric', year: 'numeric' }) : '—'; }
   function tezaFmt(kg) {
     kg = Math.round((Number(kg) || 0) * 100) / 100;
     var v = kg >= 1000 ? kg / 1000 : kg, u = kg >= 1000 ? 't' : 'kg';
@@ -1165,24 +1165,25 @@
     '.sc-box{border:1px solid #dcdcdc;border-radius:9px;padding:10px 14px;margin-bottom:10px}' +
     '.sc-num{font-size:13px;font-weight:700;display:flex;justify-content:space-between;align-items:baseline;gap:12px}' +
     '.sc-num b{font-variant-numeric:tabular-nums;letter-spacing:.01em}' +
-    '.sc-client{display:flex;justify-content:space-between;gap:14px}.sc-client .cl{font-size:12px}' +
-    '.sc-client .cname{font-weight:700;border-bottom:2px solid #0a0a0a;padding:0 2px}' +
-    '.sc-client .cname-sec{font-weight:400;color:#6b7280;font-size:.85em;margin-left:4px}' +
-    '.sc-client .sc-dates{margin-top:10px;font-size:11px;color:#666}' +
-    '.sc-sign{border-left:1px solid #dcdcdc;padding-left:16px;font-weight:600;font-size:12px;min-width:110px;color:#666}' +
-    'table.sc-table{width:100%;border-collapse:collapse;font-size:10px;margin-top:4px}' +
-    'table.sc-table th{color:#0a0a0a;font-weight:700;font-size:9px;letter-spacing:.09em;text-transform:uppercase;padding:0 8px 8px;text-align:center;border-bottom:1.5px solid #0a0a0a}' +
+    '.sc-client{display:flex;justify-content:space-between;gap:14px}.sc-client .cl{min-width:0;font-size:11px;line-height:14px;color:#666}' +
+    '.sc-client .sc-oz,.sc-sign{font-size:10px;line-height:12px;color:#666}' +
+    '.sc-client .cname{margin-top:3px;font-size:13px;line-height:16px;font-weight:700;color:#0a0a0a}' +
+    '.sc-client .sc-addr{margin-top:3px}.sc-client .sc-dates{margin-top:8px}' +
+    '.sc-sign{flex:0 0 72mm;min-height:19mm;border-left:1px solid #dcdcdc;padding-left:14px}' +
+    'table.sc-table{width:100%;border-collapse:collapse;font-size:12px;margin-top:18px}' +
+    'table.sc-table th{color:#0a0a0a;font-weight:700;font-size:11px;line-height:12px;padding:0 8px 7px;text-align:right;border-bottom:1.5px solid #0a0a0a}' +
     'table.sc-table th.l{text-align:left}' +
     'table.sc-table td{border-bottom:1px solid #ececec;padding:5px 8px;height:15px;font-variant-numeric:tabular-nums}' +
     'table.sc-table td.an{color:#0a0a0a;font-weight:600;text-align:left}' +
-    'table.sc-table td.qty{text-align:center;font-weight:700;width:34%;color:#0a0a0a}' +
-    '.sc-weight{margin-top:12px;font-size:12px;color:#0a0a0a;text-align:right;font-weight:600}' +
+    'table.sc-table td.qty{text-align:right;font-weight:700;white-space:nowrap;color:#0a0a0a}' +
+    'table.sc-table tr.sk td,table.sc-table tr.sk2 td{border-bottom:none;font-weight:700}table.sc-table tr.sk td{border-top:2px solid #0a0a0a;padding-top:8px}table.sc-table tr.sk2 td{padding-top:2px}' +
     '.sc-note{margin-top:10px;padding:8px 12px;border:1px solid #ddd;border-radius:8px;font-size:12px;white-space:pre-wrap}';
   function dokHtml(naslov, telesa) {
     var glava = '<div class="sc-head"><div class="sc-wm">Smart<span>Clean</span></div><div class="sc-biz">' + DOK_BIZ.map(esc).join('<br>') + '</div></div>';
     return '<!DOCTYPE html><html lang="sl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>' + esc(naslov) + '</title><style>' + dokPisave() + DOK_CSS + '</style></head><body>' +
       telesa.map(function (t) { return '<div class="a4">' + glava + t + '</div>'; }).join('') + '</body></html>';
   }
+  function vsotaKosov(post) { return (post || []).reduce(function (v, p) { return v + (Number(p.kosov) || 0); }, 0); }
   function listTelo(n) {
     var naziv = n.podjetje || n.stranka || '—', nazivSek = (n.podjetje && n.stranka && n.stranka !== n.podjetje) ? n.stranka : '';
     var post = Array.isArray(n.postavke) ? n.postavke : [];
@@ -1190,12 +1191,14 @@
       : '<tr><td class="an" colspan="2" style="color:#888">Ni postavk</td></tr>';
     var izdal = n.issued_name ? ' &nbsp;·&nbsp; Izdal: ' + esc(n.issued_name) : '';
     var prevoz = ' &nbsp;·&nbsp; ' + (n.transport === 'izredni' ? 'Izredni prevoz' : 'Redni prevoz');
-    var kg = Number(n.weight_kg) > 0 ? '<div class="sc-weight">Skupaj teža perila: <b>' + tezaFmt(n.weight_kg) + '</b></div>' : '';
+    if (post.length) rows += '<tr class="sk"><td class="an">Skupaj</td><td class="qty">' + stevilo(vsotaKosov(post)) + '</td></tr>';
+    if (Number(n.weight_kg) > 0) rows += '<tr class="' + (post.length ? 'sk2' : 'sk') + '"><td class="an">Teža perila</td><td class="qty">' + tezaFmt(n.weight_kg) + '</td></tr>';
     var opomba = n.opomba_stranka ? '<div class="sc-note"><b>Opomba:</b> ' + esc(n.opomba_stranka) + '</div>' : '';
     return '<div class="sc-box sc-num"><span>Št. spremnega lista: <b>' + esc(n.number) + '</b></span></div>' +
-      '<div class="sc-box sc-client"><div class="cl"><div><b>Naročnik storitve:</b> <span class="cname">' + esc(naziv) + '</span>' + (nazivSek ? ' <span class="cname-sec">(' + esc(nazivSek) + ')</span>' : '') + '</div>' +
-      '<div class="sc-dates">Oddaja: ' + datumDan(n.doc_date) + izdal + prevoz + '</div></div><div class="sc-sign">Podpis:</div></div>' +
-      '<table class="sc-table"><thead><tr><th class="l">Naziv artikla</th><th>Oddaja (št. kosov)</th></tr></thead><tbody>' + rows + '</tbody></table>' + kg + opomba;
+      '<div class="sc-box sc-client"><div class="cl"><div class="sc-oz">Naročnik storitve</div><div class="cname">' + esc(naziv) + '</div>' +
+      [nazivSek, n.naslov].filter(Boolean).map(function (v) { return '<div class="sc-addr">' + esc(v) + '</div>'; }).join('') +
+      '<div class="sc-dates">Oddaja: ' + datumDan(n.doc_date) + izdal + prevoz + '</div></div><div class="sc-sign">Podpis</div></div>' +
+      '<table class="sc-table"><thead><tr><th class="l">Naziv artikla</th><th>Kosov</th></tr></thead><tbody>' + rows + '</tbody></table>' + opomba;
   }
   var _tiskamDo = 0;
   async function rfNatisni(ids, gumb) {
@@ -1232,6 +1235,7 @@
     return { stevilka: n.number || '', naziv: n.podjetje || n.stranka || '—', nazivSek: (n.podjetje && n.stranka && n.stranka !== n.podjetje) ? n.stranka : '',
       oddaja: 'Oddaja: ' + datumDan(n.doc_date) + (n.issued_name ? '  ·  Izdal: ' + n.issued_name : '') + '  ·  ' + (n.transport === 'izredni' ? 'Izredni prevoz' : 'Redni prevoz'),
       postavke: post.map(function (p) { return { naziv: p.naziv, kosov: stevilo(p.kosov) }; }),
+      naslov: n.naslov || '', skupaj: post.length ? stevilo(vsotaKosov(post)) : '',
       kg: Number(n.weight_kg) > 0 ? tezaFmt(n.weight_kg) : '', opomba: n.opomba_stranka || '' };
   }
   function rfPdfBase64(doc) { var u = doc.build(), s = ''; for (var i = 0; i < u.length; i += 0x8000) s += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000)); return btoa(s); }
@@ -1650,7 +1654,7 @@
   /* ══════════ NOVA RAZLIČICA ══════════
      C72 je lahko odprt ves dan: ko je objavljena nova različica, se aplikacija naloži znova, a le, ko miruje
      (brez skeniranja, okna, rezultata in branja) — nič se ne izgubi. */
-  var RF_VER = '5.18';   // ob objavi enako kot APP_VERZIJA v portalu (prvi »v« v spremembe.json)
+  var RF_VER = '5.19';   // ob objavi enako kot APP_VERZIJA v portalu (prvi »v« v spremembe.json)
   async function rfPreveriRazlicico() {
     try {
       var r = await _izvFetch('../spremembe.json?v=' + Date.now(), { cache: 'no-store' }); if (!r.ok) return;
