@@ -18,6 +18,9 @@ import sc_kartica as sc
 from smartcard.Exceptions import CardRequestTimeoutException
 
 
+PRAVI_POSLI = stemplj.posli               # pozeni() ga zamenja s ponarejenim
+
+
 class Konec(BaseException):
     """BaseException, ker zanka terminala ujame vsak Exception in teče naprej."""
 
@@ -25,8 +28,9 @@ class Konec(BaseException):
 class Okolje:
     """Ponarejen svet: ura, bralnik, strežnik z enakim pravilom 60 s kot punch."""
 
-    def __init__(self, stanja, splet=True):
+    def __init__(self, stanja, splet=True, prekini=0):
         self.t = 1_000_000.0
+        self.prekini = prekini            # toliko prvih klicev strežnika ne uspe
         self.stanja = list(stanja)        # zaporedje: UID na bralniku ali None
         self.trenutni = None
         self.poslano = []                 # (žeton, čas) vsak klic strežnika
@@ -63,6 +67,8 @@ class Okolje:
         self.poslani_ts.append(ts)
         if not self.splet:
             return None
+        if len(self.poslano) <= self.prekini:
+            return None
         prej = self.zadnji.get(zeton)
         if prej and self.t - prej[0] < 60:
             return {"ok": False, "error": "too_soon", "employee_name": "Ana", "last_type": prej[1]}
@@ -71,8 +77,8 @@ class Okolje:
         return {"ok": True, "type": tip, "employee_name": "Ana", "ts": "2026-09-23T07:00:00Z"}
 
 
-def pozeni(stanja, splet=True):
-    o = Okolje(stanja, splet)
+def pozeni(stanja, splet=True, prekini=0):
+    o = Okolje(stanja, splet, prekini)
     stemplj.time = types.SimpleNamespace(time=o.time, sleep=o.sleep, monotonic=o.time,
                                          strftime=lambda f, *a: "07:00 23.09.2026", localtime=lambda *a: None)
     stemplj.CardRequest = o.card_request
@@ -137,6 +143,11 @@ o = pozeni(["A"] + [None] * 10 + ["A"], splet=False)
 t("brez mreže dvojni prislon ne gre v vrsto dvakrat", len(o.poslano) == 1, len(o.poslano))
 t("…drugi pokaže »Že zabeleženo« / »počakaj minuto«", o.lcd[-1] == ("Že zabeleženo", "počakaj minuto"), o.lcd[-1])
 
+# 5z) Povezava se vrne med dvema prislonoma: stari žig gre prvi, novi ga ne prehiti.
+o = pozeni(["A"] + [None] * 5 + ["B"] + [None] * 40, prekini=2)
+t("dokler prvi žig čaka, drugi ne gre mimo njega", [z for z, _ in o.poslano][:3] == ["ZETON_A", "ZETON_A", "ZETON_A"], o.poslano)
+t("…oba prideta v pravem zaporedju", [z for z, _ in o.poslano][-2:] == ["ZETON_A", "ZETON_B"], o.poslano)
+
 # 5a) Lučka in pisk
 o = pozeni(["A"] * 400)
 t("kartica, ki obleži: natanko EN pisk", o.piski == 1, o.piski)
@@ -188,6 +199,33 @@ t("neusklajena ura: žig ostane v vrsti", len(v) == 1 and poslano == [], (len(v)
 stemplj.ura_usklajena = lambda: True
 stemplj.izprazni_vrsto(v, "s")
 t("po uskladitvi: poslan s popravljenim časom", v == [] and poslano == [pricakovano], (v, poslano))
+
+# 5d2) Zavrnjen žig se zapiše za ročni vnos; napačna nastavitev terminala vrste ne izprazni
+import tempfile as _tf
+stemplj.ZAVRNJENI_FILE = os.path.join(_tf.mkdtemp(), "z.jsonl")
+odgovori = [{"ok": False, "error": "duplicate"}, {"ok": False, "error": "unknown_card"}, {"ok": True}]
+stemplj.posli = lambda z, s, ts=None, nonce=None: odgovori.pop(0)
+v = [{"card_token": k, "ts": "2026-12-24T14:0%dZ" % i, "nonce": k} for i, k in enumerate("ABC")]
+stemplj.izprazni_vrsto(v, "s")
+zap = open(stemplj.ZAVRNJENI_FILE, encoding="utf-8").read().splitlines()
+t("zavrnjen žig iz vrste je zapisan, podvojen ne", v == [] and len(zap) == 1 and '"unknown_card"' in zap[0] and "14:01Z" in zap[0], (v, zap))
+stemplj.posli = lambda z, s, ts=None, nonce=None: {"ok": False, "error": "bad_hmac"}
+v = [{"card_token": "A", "ts": "X", "nonce": "n"}]
+stemplj.izprazni_vrsto(v, "s")
+t("napačna skrivnost terminala: vrsta počaka", len(v) == 1, v)
+
+# 5e) Odgovor strežnika: v okvari ostane žig v vrsti, dokončen odgovor ga zaključi
+import io, urllib.error
+def napaka(koda, telo):
+    def odpri(z, timeout=0): raise urllib.error.HTTPError("x", koda, "x", {}, io.BytesIO(telo))
+    return odpri
+prava_odpri = stemplj.urllib.request.urlopen
+for koda, telo, pric in ((500, b'{"ok":false,"error":"db_error"}', None), (503, b"<html>", None), (401, b'{"message":"x"}', None),
+                         (429, b"", None), (400, b'{"ok":false,"error":"missing_fields"}', {"ok": False, "error": "missing_fields"})):
+    stemplj.urllib.request.urlopen = napaka(koda, telo)
+    r = PRAVI_POSLI("k", "s")
+    t("HTTP %d → %s" % (koda, "ostane v vrsti" if pric is None else "dokončen odgovor"), r == pric, r)
+stemplj.urllib.request.urlopen = prava_odpri
 
 # 6) Strežnik vrne too_soon (npr. drug terminal) — ni več »Ni uspelo | too_soon«.
 t("too_soon z last_type=in", stemplj.ze_vpisan("in") == "Prihod že vpisan")

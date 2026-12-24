@@ -35,17 +35,17 @@
         <h1>Prijava</h1>
         <form id="prijavaForm" novalidate>
           <div class="field">
-            <label for="email">E-poštni naslov</label>
+            <label for="email">E-naslov</label>
             <input type="email" id="email" name="email" autocomplete="username" autocapitalize="off" required/>
           </div>
           <div class="field">
             <label for="geslo">Geslo</label>
             <input type="password" id="geslo" name="geslo" autocomplete="current-password" required/>
           </div>
+          <div class="msg" id="prijavaMsg" role="status" aria-live="polite"></div>
           <button type="submit" class="btn" id="prijavaBtn">Prijavi se</button>
         </form>
         <p class="under"><button type="button" class="link-btn" id="nazajOsebe" hidden>Nazaj</button></p>
-        <div class="msg" id="prijavaMsg" role="status" aria-live="polite"></div>
       </div>
     </div>
   </div>

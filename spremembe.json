@@ -1,5 +1,24 @@
 [
  {
+  "v": "5.20",
+  "d": "2026-12-24",
+  "c": "2026-12-24T15:55:22+01:00",
+  "t": [
+   "Spremni listi: v novem letu se številke začnejo znova pri 1. Če je številka že uporabljena, portal to pove takoj.",
+   "List, faktura in cenik se pred urejanjem in tiskanjem preberejo na novo. Če isti list medtem popravi nekdo drug, portal opozori in njegovega popravka ne prepiše.",
+   "Dvojni dotik ali izpad povezave ne naredi dveh vnosov. Ob slabi povezavi portal ne trdi več, da nimaš dovoljenja, in po vrnitvi signala nadaljuje sam.",
+   "Gumb Nazaj in poteg z roba zapreta odprto okno, ne portala. Okna opozorijo na neshranjene spremembe.",
+   "Cenik: nepotrjene cene potrdiš z enim gumbom, cene iz Excela se preberejo pravilno, izbrisan cenik lahko 30 dni obnoviš skupaj z njegovimi strankami.",
+   "Uredi stranko: cenik izbereš kar v oknu stranke. Izbrisan artikel ostane na starih listih in fakturah.",
+   "Prisotnost: pozabljen odhod in izmena čez polnoč ne pokvarita več seštevka ur. Izbrisanega zaposlenega lahko 30 dni obnoviš.",
+   "Dostave: nova vožnja na izpuščen dan je spet vidna, sprememba urnika pa ne spremeni preteklih dni. Reklamacija se shrani skupaj s fotografijami ali pa sploh ne.",
+   "Vrstice, kartice, polja, gumbi in besedila so povsod enaki, tudi na telefonu in v temnem načinu.",
+   "Prijava z obrazom ali prstnim odtisom se vklopi in izklopi v Mojem računu, tudi za zaposlene.",
+   "Aplikacija za tablico 11.14 ima videz portala. Popravki iz pisarne se ne izgubijo, napol vpisan list pa počaka tudi ob menjavi osebe ali potekli prijavi.",
+   "Aplikacija za C72 1.10: nov PIN velja takoj, drugo tiskanje počaka na prvo, košarica ostane, tudi ko vmes označiš kos."
+  ]
+ },
+ {
   "v": "5.19",
   "d": "2026-12-24",
   "c": "2026-12-24T01:22:54+01:00",

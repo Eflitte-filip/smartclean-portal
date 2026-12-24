@@ -9,7 +9,8 @@ let UCEN_LISTI=[], _ucDonutMonth='2026-08';
 const danes10=()=>'2026-09-20';
 const datum=d=>d?d.split('-').reverse().join('.'):'—';
 const ucMesecIme=mk=>{const m=['januar','februar','marec','april','maj','junij','julij','avgust','september','oktober','november','december'];return m[+mk.slice(5,7)-1]+' '+mk.slice(0,4);};
-eval(grab('_ucK')+grab('_ucMesLab')+grab('ucBarsGostota')+grab('ucSerija'));
+Date=class extends Date{constructor(...a){if(a.length)super(...a);else super('2026-09-20T10:00:00');}};
+eval(grab('_ucK')+grab('_ucMesLab')+grab('ucSerija'));
 
 let pass=0,fail=0;
 const t=(n,c,got)=>{ if(c){pass++;console.log('  ok   '+n);} else {fail++;console.log('  FAIL '+n+(got!==undefined?'  -> '+JSON.stringify(got):''));} };
@@ -21,7 +22,7 @@ t('mesec: 31 stolpcev za avgust', r.rows.length===31, r.rows.length);
 t('mesec: prvi dan = 10 kg', r.rows[0].kg===10, r.rows[0].kg);
 t('mesec: zadnji dan = 5 kg', r.rows[30].kg===5, r.rows[30].kg);
 t('mesec: september NI vštet', r.rows.reduce((s,o)=>s+o.kg,0)===15, r.rows.reduce((s,o)=>s+o.kg,0));
-t('mesec: naslov', r.naslov==='kg po dnevih · avgust 2026', r.naslov);
+t('mesec: naslov', r.naslov==='Teža po dnevih', r.naslov);
 
 // februar prestopnega leta
 _ucDonutMonth='2024-02'; t('prestopni februar = 29 dni', ucSerija('mesec').rows.length===29, ucSerija('mesec').rows.length);
@@ -39,17 +40,11 @@ t('vse: prazni podatki ne sesujejo', (UCEN_LISTI=[], ucSerija('vse').rows.length
 // 3 meseci: tedni od ponedeljka, brez podvajanja
 UCEN_LISTI=[{doc_date:'2026-09-20',weight_kg:7},{doc_date:'2026-07-01',weight_kg:3},{doc_date:'2026-08-15',weight_kg:4}];
 r=ucSerija('3m');
-t('3m: naslov', r.naslov==='kg po tednih · zadnji 3 meseci', r.naslov);
-t('3m: vsak stolpec je ponedeljek', r.rows.every(o=>new Date(o.key+'T00:00:00').getDay()===1));
-t('3m: tedni si sledijo po 7 dni', r.rows.every((o,i)=>i===0||(new Date(o.key)-new Date(r.rows[i-1].key))===7*864e5));
+t('3m: naslov', r.naslov==='Teža po tednih', r.naslov);
+t('3m: prvi stolpec je začetek obdobja, ostali so ponedeljki', r.rows[0].key==='2026-07-01' && r.rows.slice(1).every(o=>new Date(o.key+'T00:00:00').getDay()===1), r.rows.map(o=>o.key));
+t('3m: tedni si sledijo po 7 dni', r.rows.every((o,i)=>i<2||(new Date(o.key)-new Date(r.rows[i-1].key))===7*864e5));
 t('3m: vsak list šteje natanko enkrat', r.rows.reduce((s,o)=>s+o.kg,0)===14, r.rows.reduce((s,o)=>s+o.kg,0));
 t('3m: pokrije julij (začetek obsega)', r.rows[0].key<='2026-07-01', r.rows[0].key);
-
-// gostota: odloča SAMO o razmiku (redčenje napisov je po meritvi v ucBarsFit)
-t('gostota: 7 stolpcev -> širok razmik', ucBarsGostota(7).gap===12, ucBarsGostota(7));
-t('gostota: 20 stolpcev -> srednji razmik', ucBarsGostota(20).gap===6, ucBarsGostota(20));
-t('gostota: 31 stolpcev -> ozek razmik', ucBarsGostota(31).gap===3, ucBarsGostota(31));
-t('gostota: razmik pada z gostoto', ucBarsGostota(7).gap>=ucBarsGostota(20).gap && ucBarsGostota(20).gap>=ucBarsGostota(31).gap);
 
 console.log('\n  '+pass+' ok, '+fail+' fail');
 process.exit(fail?1:0);

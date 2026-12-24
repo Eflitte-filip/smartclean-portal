@@ -19,6 +19,13 @@
   }
   const stevilo = n => Number(n || 0).toLocaleString('sl-SI', { useGrouping: 'always' });   // 'always': tisočice tudi pri štirih števkah (1.616 ob 12.640)
   const datum = d => d ? new Date(d + 'T00:00:00').toLocaleDateString('sl-SI', { day: 'numeric', month: 'numeric', year: 'numeric' }) : '—';
+  // Obdobje na zaslonu: skupni mesec in letošnje leto se ne ponavljata (dokumenti imajo polna datuma)
+  function obdobje(od, doo) {
+    if (od === doo) return datum(od);
+    const a = od.split('-').map(Number), b = doo.split('-').map(Number);
+    if (a[0] !== b[0]) return datum(od) + ' – ' + datum(doo);
+    return (a[2] + '.' + (a[1] === b[1] ? '–' : ' ' + a[1] + '. – ') + b[2] + '. ' + b[1] + '.' + (b[0] === new Date().getFullYear() ? '' : ' ' + b[0])).replace(/ /g, '\u00a0');
+  }
   const datumcas = d => d ? new Date(d).toLocaleString('sl-SI', {
     day: 'numeric', month: 'numeric', year: 'numeric', hour: '2-digit', minute: '2-digit'
   }) : '';
@@ -115,7 +122,7 @@
   window.addEventListener('appinstalled', () => {
     _pwaPrompt = null;
     const b = $('pwaInstall'); if (b) b.style.display = 'none';
-    const h = $('pwaHint'); if (h) h.textContent = 'Aplikacija je nameščena.';
+    const h = $('pwaHint'); if (h) h.textContent = 'Aplikacija je nameščena';
   });
 
   $('themeBtn').addEventListener('click', () => {
@@ -266,7 +273,7 @@
     zmOznaci();
   })();
   // ── Sinhronizacija nastavitev med napravami (shranjeno v profil uporabnika) ──
-  var SINH_KLJUCI = ['sc-portal-theme', 'sc-view', 'sc-menu-order', 'sc-cust-order', 'sc-cenik-order'];
+  var SINH_KLJUCI = ['sc-portal-theme', 'sc-view', 'sc-menu-order', 'sc-cust-order'];
   function zberiNastavitve() { var o = {}; SINH_KLJUCI.forEach(function (k) { try { var v = localStorage.getItem(k); if (v != null) o[k] = v; } catch (e) {} }); return o; }
   function uporabiNastavitve(o) { if (!o || typeof o !== 'object') return; SINH_KLJUCI.forEach(function (k) { if (o[k] != null) { try { localStorage.setItem(k, o[k]); } catch (e) {} } }); }
   var _shraniNastT = null;
@@ -331,7 +338,43 @@
   // Branje (GET, bralne funkcije) ob izpadu ne vrne napake: počaka, da je povezava spet tu, in se ponovi — nalaganje teče,
   // trak pove, zakaj (kot v aplikacijah). Prej je razdelek pokazal »Napaka: Load failed«, zagon pa prijavo.
   // Pisanje se ne ponavlja samo (napaka gre uporabniku, ki odloči).
-  function povFetch(vir, opt) { return jeVarnoPonoviti(vir, opt) ? povBeriVztrajno(vir, opt) : povFetchEnkrat(vir, opt); }
+  function povFetch(vir, opt) {
+    if (jeVarnoPonoviti(vir, opt)) return povBeriVztrajno(vir, opt);
+    return povZeton(vir, opt, false).then(function (o) { if (!o) { povNapaka(); throw new TypeError('Failed to fetch'); } return povPisi(vir, o); });
+  }
+  // Pisanje brez odgovora ne drži okna: ob izpadu (ali po 30 s) se konča z napako povezave in uporabnik odloči.
+  // Nalaganje datotek meje nima: velika datoteka na počasni povezavi sme trajati.
+  var _povPise = [];
+  function povPisi(vir, opt) {
+    var u = String((vir && vir.url) || vir || '');
+    if (!URL_ || u.indexOf(URL_) !== 0 || u.indexOf('/storage/v1/') >= 0) return povFetchEnkrat(vir, opt);
+    var ctl = new AbortController(), zunanji = opt && opt.signal, z = { t0: Date.now(), poteklo: false };
+    z.konec = function () { z.poteklo = true; ctl.abort(); };
+    if (zunanji) { if (zunanji.aborted) ctl.abort(); else zunanji.addEventListener('abort', function () { ctl.abort(); }); }
+    var ura = setTimeout(z.konec, 30000), pospravi = function () { clearTimeout(ura); var i = _povPise.indexOf(z); if (i >= 0) _povPise.splice(i, 1); };
+    _povPise.push(z);
+    return povFetchEnkrat(vir, Object.assign({}, opt || {}, { signal: ctl.signal })).then(function (r) { pospravi(); return r; },
+      function (e) { pospravi(); throw z.poteklo ? new TypeError('Failed to fetch') : e; });
+  }
+  // Seja, ki se med izpadom ni mogla osvežiti: supabase bi zahtevo prijavljene osebe poslal z javnim ključem in baza bi
+  // odgovorila s praznim seznamom ali »ni dovoljenja«. Zahteva zato počaka na veljaven žeton (pisanje: napaka povezave).
+  // Vrne možnosti s pravim žetonom ali null (žetona še ni). znova: ponovljena zahteva, njen žeton je medtem lahko potekel.
+  function povPrijavljen() { try { return !!JAZ; } catch (e) { return false; } }
+  async function povZeton(vir, opt, znova) {
+    var u = String((vir && vir.url) || vir || '');
+    if (!URL_ || u.indexOf(URL_) !== 0 || u.indexOf('/auth/v1/') >= 0 || !opt || !opt.headers || !povPrijavljen()) return opt || {};
+    var gl = new Headers(opt.headers), zdaj = gl.get('Authorization') || '';
+    if (!znova && zdaj && zdaj !== 'Bearer ' + KEY) return opt;
+    if (POV.stanje === 'ni') return null;
+    if (zdaj === 'Bearer ' + KEY) povSejaZnova();
+    var s = null; try { s = await sb.auth.getSession(); } catch (e) { return null; }
+    if (s && s.error) { POV.brezSeje = true; return null; }
+    var z = s && s.data && s.data.session && s.data.session.access_token;
+    if (z) gl.set('Authorization', 'Bearer ' + z);   // brez shranjene seje (odjava drugje) gre zahteva, kot je: portal se ob tem naloži znova
+    return Object.assign({}, opt, { headers: gl });
+  }
+  // supabase-js si neuspelo osvežitev seje zapomni za minuto; ko je povezava spet tu, naj poskusi takoj
+  function povSejaZnova() { try { if (sb && sb.auth && sb.auth.lastRefreshFailure) sb.auth.lastRefreshFailure = null; } catch (e) {} }
   function jeVarnoPonoviti(vir, opt) {
     var u = String((vir && vir.url) || vir || '');
     if (!URL_ || u.indexOf(URL_) !== 0 || u.indexOf('/functions/v1/') >= 0) return false;
@@ -349,7 +392,7 @@
   function povPocakaj(premor) {
     return new Promise(function (ok) {
       var enkrat = false;
-      function naprej(ms) { if (enkrat) return; enkrat = true; setTimeout(ok, ms); }
+      function naprej(ms) { if (enkrat) return; enkrat = true; povSejaZnova(); setTimeout(ok, ms); }
       if (POV.stanje === 'ni' || POV.stanje === 'povezujem') { povObNazaj(function () { naprej(300); }); return; }
       povPreveri(8000).then(function (dela) {
         if (dela) { naprej(premor || 800); return; }
@@ -360,22 +403,27 @@
   function povBeriVztrajno(vir, opt) {
     var zunanji = opt && opt.signal;
     return new Promise(function (ok, ne) {
-      var konec = false, ctl = null, sami = false, odj = null, premor = 800, t0 = 0;
+      var konec = false, ctl = null, sami = false, odj = null, premor = 800, t0 = 0, ponovno = false;
       function zakljuci(f, v) { if (konec) return; konec = true; if (odj) odj(); if (zunanji) zunanji.removeEventListener('abort', prekinjeno); f(v); }
       function prekinjeno() { sami = false; if (ctl) ctl.abort(); zakljuci(ne, new DOMException('Prekinjeno', 'AbortError')); }
       if (zunanji) { if (zunanji.aborted) { ne(new DOMException('Prekinjeno', 'AbortError')); return; } zunanji.addEventListener('abort', prekinjeno); }
+      function cakaj() { povPocakaj(premor).then(function () { premor = Math.min(15000, premor * 2); poskusi(); }); }
       function poskusi() {
         if (konec) return;
+        var zn = ponovno; ponovno = true;
+        povZeton(vir, opt, zn).then(function (o) { if (konec) return; if (o) poslji(o); else cakaj(); }, function (e) { zakljuci(ne, e); });
+      }
+      function poslji(moznosti) {
         ctl = new AbortController(); sami = false; t0 = Date.now();
         // zahteva, ki visi iz časa izpada: ko se povezava vrne, jo prekini in pošlji znova
         if (odj) odj();
         odj = povObNazaj(function () { odj = null; if (!konec && Date.now() - t0 > 1500) { sami = true; ctl.abort(); } });
-        povFetchEnkrat(vir, Object.assign({}, opt || {}, { signal: ctl.signal })).then(function (r) { zakljuci(ok, r); }, function (e) {
+        povFetchEnkrat(vir, Object.assign({}, moznosti || {}, { signal: ctl.signal })).then(function (r) { zakljuci(ok, r); }, function (e) {
           if (konec) return;
           if (sami) { poskusi(); return; }
           if ((zunanji && zunanji.aborted) || (e && e.name === 'AbortError')) { zakljuci(ne, e); return; }
           if (premor >= 3200) povPocasi();   // baza odgovarja na preverjanje, ta zahteva pa ponavljajo pada: vsaj povej, da traja
-          povPocakaj(premor).then(function () { premor = Math.min(15000, premor * 2); poskusi(); });
+          cakaj();
         });
       }
       poskusi();
@@ -439,6 +487,7 @@
   function povIzpad() {
     if (POV.stanje === 'ni' || POV.stanje === 'povezujem') return;
     POV.stanje = 'ni'; POV.cakaj = 2000; povNacrtuj();
+    _povPise.slice().forEach(function (z) { if (Date.now() - z.t0 > 1500) z.konec(); });
   }
   function povNacrtuj() {
     clearTimeout(POV.ura); clearInterval(POV.tik);
@@ -466,9 +515,9 @@
     if (POV.stanje === 'ok' || POV.stanje === 'spet') return;
     clearTimeout(POV.ura); clearInterval(POV.tik);
     POV.stanje = 'spet'; povRisi();
-    povJavi();   // branja, ki čakajo na povezavo, gredo znova
+    povSejaZnova(); povJavi();   // branja, ki čakajo na povezavo, gredo znova
     try { if (sb && sb.realtime) sb.realtime.connect(); } catch (e) {}
-    try { if (typeof OSEBJE !== 'undefined' && OSEBJE) { zivListi(); zivCipi(); } } catch (e) {}
+    try { if (JAZ && !JE_ZAPOSLENI()) zivVse(); } catch (e) {}
     setTimeout(function () { if (POV.stanje === 'spet') { POV.stanje = 'ok'; povRisi(); } }, 1800);
   }
   window.addEventListener('offline', povIzpad);
@@ -522,7 +571,7 @@
     if (!msg) return;
     var obr = msg.closest('.okno-telo,.sc-modal,.ur-form') || msg.parentNode;
     [].forEach.call(obr.querySelectorAll('.polje-napaka'), function (x) { x.classList.remove('polje-napaka'); x.removeAttribute('aria-invalid'); });
-    msg.classList.toggle('napaka', !!t); msg.setAttribute('role', t ? 'alert' : 'status'); msg.textContent = t || '';
+    msg.classList.toggle('napaka', !!t); msg.setAttribute('role', t ? 'alert' : 'status'); msg.textContent = brezPike(t);
     if (!t) return;
     if (!polje) { if (!msg.closest('.nl-akc')) msg.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); return; }
     var cs = polje.closest('.cs'), vidno = cs ? cs.querySelector('.cs-trigger') : polje;
@@ -537,7 +586,7 @@
     e.preventDefault();
     if (!sb) return;
     const btn = $('loginBtn');
-    if (!$('email').value.trim()) { authMsg('Vpišite e-poštni naslov.', true, 'email'); return; }
+    if (!$('email').value.trim()) { authMsg('Vpišite e-naslov.', true, 'email'); return; }
     if (!$('password').value) { authMsg('Vpišite geslo.', true, 'password'); return; }
     btn.disabled = true;
     btn.textContent = 'Prijavljam …';
@@ -548,14 +597,15 @@
       email: $('email').value.trim(),
       password: $('password').value
     });
-    btn.disabled = false;
-    btn.textContent = 'Prijavi se';
+    const prosto = () => { btn.disabled = false; btn.textContent = 'Prijavi se'; };
     if (error) {
-      if (/invalid/i.test(error.message)) authMsg('E-poštni naslov in geslo se ne ujemata.', true, 'password');
+      prosto();
+      if (/invalid/i.test(error.message)) authMsg('E-naslov in geslo se ne ujemata.', true, 'password');
       else authMsg(/confirm/i.test(error.message) ? 'Ta račun še ni potrjen. Javite se administratorju.' : jeOmreznaNapaka(error) ? 'Ni povezave z internetom.' : /rate|too many/i.test(error.message) ? 'Preveč poskusov zapored. Poskusite čez nekaj minut.' : 'Prijava ni uspela. Poskusite znova.', true);
       return;
     }
-    if (await start() === false) authMsg(zagonSporocilo(), true);
+    let ok; try { ok = await start(); } finally { prosto(); }
+    if (ok === false) authMsg(zagonSporocilo(), true);
   });
   var AUTH_NASLOVI = { loginForm: 'Dobrodošli nazaj', regForm: 'Ustvarite račun', gesloForm: 'Novo geslo', newPwForm: 'Novo geslo' };
   var AUTH_TOK = 0;   // vsaka menjava na prijavnem zaslonu (podokno, korak nazaj): odgovor, ki pride pozneje, se ne uporabi
@@ -576,7 +626,7 @@
     const m = $('loginMsg'); if (!m) return;
     document.querySelectorAll('#authBox .polje-napaka').forEach(x => { x.classList.remove('polje-napaka'); x.removeAttribute('aria-invalid'); });
     const p = t && polje ? $(polje) : null, gumb = document.querySelector('#authBox form:not(.hidden) button[type="submit"]');
-    m.className = t ? 'msg show' + (slabo ? ' bad' : '') + (p ? ' pri-polju' : '') : 'msg'; m.textContent = t || '';
+    m.className = t ? 'msg show' + (slabo ? ' bad' : '') + (p ? ' pri-polju' : '') : 'msg'; m.textContent = brezPike(t);
     if (!t) return;
     if (p) {
       p.closest('.field').appendChild(m); p.classList.add('polje-napaka'); p.setAttribute('aria-invalid', 'true');
@@ -642,7 +692,7 @@
     $('regNazaj').classList.toggle('hidden', (k === 'slika' && REG.slika) || k === 'konec');
     $('regNazaj').textContent = k === 'koda' ? 'Nazaj na prijavo' : k === 'slika' ? 'Preskoči' : 'Nazaj';
     $('regZnova').classList.toggle('hidden', k !== 'potrdi');
-    if (k === 'konec') $('authNaslov').textContent = 'Dobrodošli, ' + (REG.ime.split(' ')[0] || '') + '.';
+    if (k === 'konec') $('authNaslov').textContent = ['Dobrodošli', REG.ime.split(' ')[0]].filter(Boolean).join(', ');
     else if (k === 'slika') $('authNaslov').textContent = 'Vaša fotografija';
     else $('authNaslov').textContent = AUTH_NASLOVI.regForm;
     authMsg('');
@@ -678,7 +728,7 @@
       } else if (k === 'podatki') {
         var ime = $('regIme').value.trim().replace(/\s+/g, ' '), email = $('regEmail').value.trim().toLowerCase(), geslo = $('regGeslo').value;
         if (ime.length < 2) { authMsg('Vpišite ime in priimek.', true, 'regIme'); return; }
-        if (!/^[^@\s]+@[^@\s]+\.[^@\s]{2,}$/.test(email)) { authMsg('E-poštni naslov ni veljaven.', true, 'regEmail'); return; }
+        if (!/^[^@\s]+@[^@\s]+\.[^@\s]{2,}$/.test(email)) { authMsg('E-naslov ni veljaven.', true, 'regEmail'); return; }
         var gn = gesloNapaka(geslo); if (gn) { authMsg(gn, true, 'regGeslo'); return; }
         if (email === REG.email && ime === REG.ime && REG.koda === REG.kodaZacni && Date.now() - (REG.poslanoOb || 0) < 14 * 60000) {
           REG.geslo = geslo; $('regOtp').value = ''; $('regGeslo2Polje').classList.add('hidden'); regKorak('potrdi'); znovaOdstevaj($('regZnova'), REG); return;
@@ -687,7 +737,7 @@
         if (!ziv()) return;
         if (r2.napaka) { authMsg(r2.napaka, true, { ime: 'regIme', email: 'regEmail', geslo: 'regGeslo' }[r2.polje]); return; }
         REG.ime = ime; REG.email = email; REG.geslo = geslo; REG.znovaDo = Date.now() + 60000; REG.poslanoOb = Date.now(); REG.kodaZacni = REG.koda;
-        $('regPoslano').innerHTML = 'Koda je na poti na <b>' + escape_(email) + '</b>.';
+        $('regPoslano').innerHTML = 'Koda je na poti na <b>' + escape_(email) + '</b>';
         $('regGeslo2Polje').classList.add('hidden'); $('regOtp').value = '';
         regKorak('potrdi'); znovaOdstevaj($('regZnova'), REG);
       } else if (k === 'potrdi') {
@@ -784,7 +834,7 @@
     try {
       if (GES.korak === 'email') {
         var email = $('gEmail').value.trim().toLowerCase();
-        if (!/^[^@\s]+@[^@\s]+\.[^@\s]{2,}$/.test(email)) { authMsg('E-poštni naslov ni veljaven.', true, 'gEmail'); return; }
+        if (!/^[^@\s]+@[^@\s]+\.[^@\s]{2,}$/.test(email)) { authMsg('E-naslov ni veljaven.', true, 'gEmail'); return; }
         var r = await regKlic({ dejanje: 'pozabljeno', email: email });
         if (!ziv()) return;
         if (r.koda === 'NI_EPOSTE') {   // e-pošta s kodo še ni nastavljena (RESEND_API_KEY): povezava prek Supabase kot doslej
@@ -794,7 +844,7 @@
         }
         if (r.napaka) { authMsg(r.napaka, true); return; }
         GES.email = email; GES.znovaDo = Date.now() + 60000;
-        $('gPoslano').innerHTML = 'Če račun za <b>' + escape_(email) + '</b> obstaja, je koda na poti.';
+        $('gPoslano').innerHTML = 'Če račun za <b>' + escape_(email) + '</b> obstaja, je koda na poti';
         gesloKorak('koda'); znovaOdstevaj($('gZnova'), GES);
       } else {
         var otp = $('gOtp').value.replace(/\D/g, ''), geslo = $('gGeslo').value;
@@ -893,7 +943,7 @@
     OSEBJE = false,
     MOJEPODJETJE = null;
   var MOJPROFIL = {};
-  var APP_VERZIJA = '5.19 · BETA';
+  var APP_VERZIJA = '5.20 · BETA';
   // stran in koda iste različice; sicer (objava v teku, star predpomnilnik) enkrat znova na različico — brez zanke
   (function () {
     var v = APP_VERZIJA.split(' ')[0], k = 'sc-stara-stran';
@@ -921,10 +971,18 @@
   // Razdelki, katerih vidnost/pravice je mogoče nastavljati po vlogah.
   var ADMIN_RAZDELKI = [
     ['domov', 'Domov'], ['dokumenti', 'Dokumenti'], ['prisotnost', 'Prisotnost'], ['stranke', 'Stranke'], ['reklamacije', 'Reklamacije'],
-    ['arhiv', 'Spremni listi'], ['dostave', 'Dostave'], ['cipi', 'Perilo'], ['artikli', 'Cenik & artikli'], ['fakture', 'Fakture'], ['uporabniki', 'Uporabniki'],
+    ['arhiv', 'Spremni listi'], ['dostave', 'Dostave'], ['cipi', 'Perilo'], ['artikli', 'Cenik in artikli'], ['fakture', 'Fakture'], ['uporabniki', 'Uporabniki'],
     ['statistika', 'Statistika'], ['gorivo', 'Gorivo'], ['konzola', 'Konzola'], ['aplikacija', 'Aplikacije'], ['katalog', 'Katalog']
   ];
   var ADMIN_VLOGE = ['super', 'admin', 'osebje', 'zaposleni', 'stranka'];
+  // razdelki, ki jih vloga sploh lahko dobi (Fakture in Gorivo vidi vodstvo, zaposleni le svoje ure, stranka svoje liste)
+  function vlogaMozno(v, razdelek) {
+    if (razdelek === 'konzola') return v === 'super';
+    if (v === 'zaposleni') return razdelek === 'domov' || razdelek === 'prisotnost';
+    if (v === 'stranka') return razdelek === 'domov' || razdelek === 'arhiv' || razdelek === 'katalog';
+    if (razdelek === 'katalog') return false;
+    return v !== 'osebje' || (razdelek !== 'fakture' && razdelek !== 'gorivo');
+  }
   var ADMIN_IMENA_PRIVZ = { super: 'Super admin', admin: 'Admin', osebje: 'Osebje', zaposleni: 'Zaposleni', stranka: 'Stranka' };
   // Privzete vidne pravice (r,w,x,d) — ujemajo se z obstajajočim obnašanjem.
   function _perm(r, w, x, d) { return { r: !!r, w: !!w, x: !!x, d: !!d }; }
@@ -939,7 +997,7 @@
   function roleIme(v) { return (ROLE_CFG && ROLE_CFG.imena && ROLE_CFG.imena[v]) || ADMIN_IMENA_PRIVZ[v] || v; }
   function rolePerm(v, razdelek, vrsta) {
     var base = (ROLE_CFG && ROLE_CFG.perm && ROLE_CFG.perm[v] && ROLE_CFG.perm[v][razdelek]) || (ADMIN_PRIVZ[v] && ADMIN_PRIVZ[v][razdelek]) || _perm(0, 0, 0, 0);
-    return !!base[vrsta || 'r'];
+    return !!base[vrsta || 'r'] && vlogaMozno(v, razdelek);
   }
   function mojaVloga() { if (JE_LASTNIK()) return 'super'; if (MOJPROFIL && MOJPROFIL.super_admin) return 'admin'; if (OSEBJE) return 'osebje'; if (JE_ZAPOSLENI()) return 'zaposleni'; return 'stranka'; }
   // Sme trenutni uporabnik? Lastnik vedno; sicer po konfiguraciji vloge.
@@ -980,29 +1038,43 @@
     n = n.split(/\s+/)[0].replace(/[._-]+/g, ' ').split(' ')[0];
     return n ? n.charAt(0).toUpperCase() + n.slice(1) : 'ekipa';
   }
-  let ORGSEZNAM = [],
+  let ORGSEZNAM = [],   // za izbiro: brez izbrisanih
+    ORGVSE = {},        // vse po id, tudi izbrisane (ime in podatki na listih, v fakturah in v tisku)
     ORGIME = {},
     ORGNEAKT = {},          // neaktivne stranke (baza jim ne ustvarja listov iz čipov)
     LISTI = [],
     LISTI_NAPAKA = false,   // true = nalaganje ni uspelo (loči napako od praznega arhiva)
     VSEHLISTOV = 0,
-    _softDelDN = true,      // ali obstaja stolpec delivery_notes.deleted_at (migracija 50)
     _softDelDoc = true,     // ali obstaja stolpec documents.deleted_at (migracija 50)
     STAR_SET = new Set();   // note_id-ji, ki vsebujejo star zapis (postavka brez article_id)
   var MANJKA = [], BREZ_LISTA = [], _mkRisi = null;   // številke brez spremnega lista: nerešene in označene z »Ni lista«
 
   async function naloziOrge() {
-    // skrij izbrisane stranke; če stolpca še ni, beri vse. Stranično (brez meje 1000).
-    let r = await vseVrstice(function (a, b) { return sb.from('orgs').select('id,name,legal_name,address,vat_id,sort_order,active').is('deleted_at', null).order('name').range(a, b); });
-    if (r.error) r = await vseVrstice(function (a, b) { return sb.from('orgs').select('id,name,legal_name,address,vat_id').order('name').range(a, b); });
+    let r = await vseVrstice(function (a, b) { return sb.from('orgs').select('id,name,legal_name,address,vat_id,sort_order,active,deleted_at').order('name').order('id').range(a, b); });
     // Če tudi rezerva pade, ostane seznam prazen — brez te vrstice je videti kot »ni strank«.
-    if (r.error) { try { console.warn('[stranke] seznama strank ni bilo mogoče naložiti:', (r.error.message || r.error)); } catch (_) {} }
+    if (r.error) { try { console.warn('[stranke] seznama strank ni bilo mogoče naložiti:', (r.error.message || r.error)); } catch (_) {} if (ORGSEZNAM.length) return ORGSEZNAM; }
     // Vedno po abecedi. orgs.sort_order je ostanek ročnega razvrščanja strank, ki ga v
     // portalu ni več; stare vrednosti so nekatere stranke (npr. Gostišče Jezersko) vlekle na vrh.
-    ORGSEZNAM = razvrstiStranke(r.data || [], 'abeceda');
-    ORGIME = {}; ORGNEAKT = {};
-    ORGSEZNAM.forEach(o => { ORGIME[o.id] = o.name; if (o.active === false) ORGNEAKT[o.id] = 1; });
+    ORGIME = {}; ORGNEAKT = {}; ORGVSE = {};
+    (r.data || []).forEach(o => { ORGVSE[o.id] = o; ORGIME[o.id] = o.name; if (o.active === false || o.deleted_at) ORGNEAKT[o.id] = 1; });
+    ORGSEZNAM = razvrstiStranke((r.data || []).filter(o => !o.deleted_at), 'abeceda');
+    strankeFiltri();
     return ORGSEZNAM;
+  }
+  // Izbirniki »Vse stranke« v razdelkih: seznam se je spremenil (nova, preimenovana, izbrisana stranka)
+  const FILTRI_STRANK = {};
+  function strankeFilter(id) {
+    const s = $(id); if (!s) return null;
+    FILTRI_STRANK[id] = 1;
+    const opc = '<option value="">Vse stranke</option>' + ORGSEZNAM.map(o => `<option value="${o.id}">${escape_(o.name)}</option>`).join('');
+    if (s._opc !== opc) { const v = s.value; s.innerHTML = opc; s._opc = opc; s.value = v; if (s.selectedIndex < 0) s.value = ''; }
+    return s;
+  }
+  function strankeFiltri() { Object.keys(FILTRI_STRANK).forEach(strankeFilter); }
+  function strankePremik(o) {   // nova ali preimenovana stranka: na svoje mesto po abecedi
+    ORGVSE[o.id] = o; ORGIME[o.id] = o.name;
+    ORGSEZNAM = razvrstiStranke(ORGSEZNAM.filter(x => x.id !== o.id).concat([o]), 'abeceda');
+    strankeFiltri();
   }
   /* ── vlečenje za razvrščanje (miška + dotik), prek namenskega ročaja ── */
   function dndSort(container, itemSel, handleSel, onDrop) {
@@ -1156,16 +1228,17 @@
   document.addEventListener('paste', function (e) {
     var t = e.target; if (!(t && t.matches && t.matches('.ur-post input[data-pk]'))) return;
     var txt = ((e.clipboardData || window.clipboardData) || { getData: function () { return ''; } }).getData('text') || '';
-    var vr = txt.split(/[\r\n\t]+/).map(function (x) { return x.trim(); }).filter(function (x) { return x !== ''; });
+    var vr = txt.replace(/\r\n?/g, '\n').replace(/\n+$/, '').split('\n').map(function (v) { return v.split('\t').pop().trim(); });   // več stolpcev: zadnji je količina
     if (vr.length < 2) return;   // ena vrednost: običajno lepljenje
     e.preventDefault();
     var inp = t, n = 0;
     for (var i = 0; i < vr.length && inp; i++) {
-      var v = parseInt(vr[i].replace(/[^\d]/g, ''), 10);
-      inp.value = isNaN(v) ? '' : String(v); inp.dispatchEvent(new Event('input', { bubbles: true })); n++;
+      var v = /^\d{1,3}([. ]\d{3})+$/.test(vr[i]) ? parseInt(vr[i].replace(/\D/g, ''), 10) : Math.round(vnosStevilo(vr[i]));   // »1.200« je tisoč dvesto
+      inp.value = v > 0 ? String(v) : ''; inp.dispatchEvent(new Event('input', { bubbles: true })); if (v > 0) n++;
       if (i < vr.length - 1) inp = _pkSosed(inp, 1);
     }
-    toast('Prilepljeno: ' + n + (n === 1 ? ' količina' : (n === 2 ? ' količini' : (n < 5 ? ' količine' : ' količin'))) + (n < vr.length ? ' (zmanjkalo je vrstic)' : ''));
+    var zmanjkalo = i < vr.length;
+    toast('Prilepljeno: ' + n + (n === 1 ? ' količina' : (n === 2 ? ' količini' : (n < 5 ? ' količine' : ' količin'))) + (zmanjkalo ? ' (zmanjkalo je vrstic)' : ''));
   });
   // Ob fokusu količine se CELOTNO število označi — jasno se vidi, katero celico urejaš,
   // tipkanje pa število nadomesti (kot v Excelu). setTimeout, da klik ne razveljavi označbe.
@@ -1175,48 +1248,6 @@
       setTimeout(function () { try { t.select(); } catch (e2) {} }, 0);
     }
   });
-  // Po meri izdelan izbirnik artikla: skrit <select data-pn> ostane vir resnice (vsa
-  // ostala logika bere njega); zgoraj narišemo gumb + meni z ID v okvirčku levo (kot katalog).
-  function artPickWire(row) {
-    var pick = row && row.querySelector('[data-artpick]'); if (!pick || pick._wired) return;
-    var sel = pick.querySelector('[data-pn]'), btn = pick.querySelector('[data-artbtn]'), menu = pick.querySelector('[data-artmenu]');
-    if (!sel || !btn || !menu) return;
-    pick._wired = true;
-    function sync() {
-      var o = sel.options[sel.selectedIndex] || null;
-      var koda = o ? (o.getAttribute('data-koda') || '') : '';
-      var t = btn.querySelector('.ur-artbtn-txt');
-      if (o && o.value) t.innerHTML = (koda ? '<span class="ur-opt-id">' + escape_(koda) + '</span>' : '') + '<span class="ur-opt-nm">' + escape_(o.value) + '</span>';
-      else t.innerHTML = '<span class="ur-artbtn-ph">' + escape_(o ? o.textContent : 'Izberi artikel') + '</span>';
-      btn.classList.toggle('ima', !!(o && o.value));
-    }
-    function zapri() { menu.hidden = true; btn.setAttribute('aria-expanded', 'false'); document.removeEventListener('click', vzunaj, true); }
-    function vzunaj(e) { if (!pick.contains(e.target)) zapri(); }
-    function odpri() {
-      var html = '';
-      for (var i = 0; i < sel.options.length; i++) {
-        var o = sel.options[i];
-        var koda = o.getAttribute('data-koda') || '';
-        var ime = o.value || o.textContent;
-        html += '<button type="button" class="ur-artopt' + (i === sel.selectedIndex ? ' sel' : '') + '" role="option" data-i="' + i + '">' +
-          '<span class="ur-opt-id' + (koda ? '' : ' prazno') + '">' + escape_(koda) + '</span>' +
-          '<span class="ur-opt-nm">' + escape_(ime) + '</span></button>';
-      }
-      menu.innerHTML = html; menu.hidden = false; btn.setAttribute('aria-expanded', 'true');
-      var s = menu.querySelector('.ur-artopt.sel'); if (s) { try { s.scrollIntoView({ block: 'nearest' }); } catch (e) {} }
-      setTimeout(function () { document.addEventListener('click', vzunaj, true); }, 0);
-    }
-    btn.addEventListener('click', function (e) { e.stopPropagation(); if (menu.hidden) odpri(); else zapri(); });
-    menu.addEventListener('click', function (e) {
-      var it = e.target.closest ? e.target.closest('.ur-artopt') : null; if (!it) return;
-      sel.selectedIndex = parseInt(it.getAttribute('data-i'), 10);
-      zapri();
-      sel.dispatchEvent(new Event('change', { bubbles: true }));
-      sync();
-    });
-    sel.addEventListener('change', sync);
-    sync();
-  }
   // Ključ artikla v vrstici (sifra > article_id > ime) — za zaznavo dvojnikov.
   function _artKljuc(row) {
     var sel = row && row.querySelector('[data-pn]'); if (!sel) return '';
@@ -1272,9 +1303,17 @@
     // hkrati s profilom: stranke in pravice vlog (neodvisni) — prej trije zaporedni klici
     var _orgeP = naloziOrge(), _vlogeP = naloziRoleCfg().catch(function () {});
     let profil = null;
-    { const _pr = await sb.from('profiles').select('full_name,is_staff,super_admin,zaposleni,nastavitve,avatar_url,phone,contact_email').eq('id', user.id).maybeSingle();
-      profil = _pr && _pr.data ? _pr.data : null;
-      if (_pr && _pr.error) { const _pr2 = await sb.from('profiles').select('full_name,is_staff').eq('id', user.id).maybeSingle(); profil = _pr2 && _pr2.data ? _pr2.data : null; } }
+    for (let _n = 0; ; _n++) {   // napaka baze ni račun stranke: počakaj in poskusi znova, sicer sporočilo na prijavi
+      const _pr = await sb.from('profiles').select('full_name,is_staff,super_admin,active,zaposleni,nastavitve,avatar_url,phone,contact_email').eq('id', user.id).maybeSingle();
+      if (!_pr.error) { profil = _pr.data || null; break; }
+      if (_n >= 4) { JAZ = null; ZAGON_NAPAKA = _pr.error; ZAGON_NAPAKA.zacasna = true; return false; }
+      await povPocakaj(1000 * (_n + 1));
+    }
+    if (profil && profil.active === false) {   // izklopljen račun
+      JAZ = null; ZAGON_NAPAKA = new Error('izklopljen'); ZAGON_NAPAKA.izklopljen = true;
+      try { await sb.auth.signOut({ scope: 'local' }); } catch (e) {}
+      return false;
+    }
     MOJPROFIL = profil || {};
     prednaloziAvatar(MOJPROFIL.avatar_url);   // Moj račun: slika je ob odprtju že naložena in dekodirana
     // uveljavi sinhronizirane nastavitve (tema, pogled, vrstni red menija, razvrstitve)
@@ -1284,7 +1323,7 @@
     JAZMAIL = user.email || '';
     nastaviWho(JAZIME);
     zapomniProfil({ email: user.email, name: JAZIME, avatar: (profil && profil.avatar_url) || '', uid: user.id });
-    $('racunPod').textContent = user.email;
+    $('racunMail').textContent = user.email;
     /* Zabeleži čas te prijave in začni sporočati prisotnost (kdo je na spletu). */
     zabeleziPrijavo(user.id);
     zacniUtrip(user.id);
@@ -1320,7 +1359,8 @@
   function listiPolni() {
     LISTI_POLNI = null;
     var sec = document.querySelector('.sec:not(.hidden)'), id = sec && sec.id;
-    if (_okno || zaposlenZDelom()) return;
+    if (id === 'sec-arhiv' && _arhVKosu) return;
+    if (_okno || zaposlenZDelom()) { setTimeout(listiPolni, 3000); return; }   // po koncu urejanja
     if (id === 'sec-domov') risiPregled(true);
     else if (id === 'sec-arhiv') risiArhiv();
     else if (id === 'sec-statistika') risiUcinek();
@@ -1364,7 +1404,7 @@
     stranke: '<path d="M3 20h18"/><path d="M5 20V6l7-3 7 3v14"/><path d="M9.5 20v-4h5v4"/>',
     katalog: '<path d="M4 5.5h7v13H4Z"/><path d="M13 5.5h7v13h-7Z"/>',
     uporabniki: '<circle cx="9" cy="9" r="3.2"/><path d="M3.5 19a5.5 5.5 0 0 1 11 0"/><circle cx="17.5" cy="10" r="2.4"/><path d="M15.5 19a4.5 4.5 0 0 1 5-4.4"/>',
-    racun: '<rect x="4.5" y="10.5" width="15" height="9.5" rx="2"/><path d="M8 10.5V7a4 4 0 0 1 8 0v3.5"/>',
+    racun: '<circle cx="12" cy="8" r="3.4"/><path d="M5.5 20a6.5 6.5 0 0 1 13 0"/>',
     uvoz: '<path d="M12 3v11"/><path d="M8 10.5 12 14.5l4-4"/><path d="M4 16v3.5h16V16"/>',
     fakture: '<path d="M6 3h9l3 3v15l-2.5-1.5L13 22l-2.5-1.5L8 22l-2-1.5L6 3Z"/><path d="M9 8h6M9 12h6M9 16h4"/>',
     statistika: '<path d="M3 3v18h18"/><rect x="7" y="11" width="3" height="7" rx="1"/><rect x="12" y="7" width="3" height="11" rx="1"/><rect x="17" y="14" width="3" height="4" rx="1"/>',
@@ -1388,7 +1428,7 @@
     // Lastnik: vedno vse (Admin ureja pravice ostalih, sebi jih ne more odvzeti).
     if (JE_LASTNIK()) {
       return [['domov', 'Domov'], ['dokumenti', 'Dokumenti'], ['prisotnost', 'Prisotnost'], ['stranke', 'Stranke'],
-        ['arhiv', 'Spremni listi'], ['cipi', 'Perilo'], ['artikli', 'Cenik & artikli'], ['fakture', 'Fakture'], ['uporabniki', 'Uporabniki'],
+        ['arhiv', 'Spremni listi'], ['cipi', 'Perilo'], ['artikli', 'Cenik in artikli'], ['fakture', 'Fakture'], ['uporabniki', 'Uporabniki'],
         ['statistika', 'Statistika']];
     }
     // Ostali: vidnost razdelkov po pravicah vloge (nastavljivo v Admin).
@@ -1495,6 +1535,7 @@
     $('burger').classList.remove('open');
     $('burger').setAttribute('aria-expanded', 'false');
     document.body.classList.remove('meni-odprt');
+    zgoUredi();
   }
   $('burger').addEventListener('click', () => {
     const on = $('side').classList.toggle('on');
@@ -1502,8 +1543,58 @@
     $('burger').classList.toggle('open', on);
     $('burger').setAttribute('aria-expanded', on ? 'true' : 'false');
     document.body.classList.toggle('meni-odprt', on);
+    zgoUredi();
   });
   $('scrim').addEventListener('click', zapriMeni);
+  document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && document.body.classList.contains('meni-odprt') && !zgoVrhnje()) { zapriMeni(); $('burger').focus(); } });
+  // ── Nazaj (gumb brskalnika, gib z roba telefona) ──
+  // Odprto okno, vprašanje, slika ali meni ima svoj vnos v zgodovini. Nazaj zato zapre vrhnjega (neshranjeno vpraša) in portal
+  // ostane odprt. Ko se zadnji zapre drugače, se vnos umakne.
+  var _zgo = { sam: false, ura: null, varno: null, caka: null, gib: false, mir: 0 };
+  try { history.scrollRestoration = 'manual'; if (history.state && history.state.sloj) history.replaceState(null, ''); } catch (e) {}
+  function zgoVnos() { try { return !!(history.state && history.state.sloj); } catch (e) { return false; } }
+  function zgoVrhnje() { return [].slice.call(document.querySelectorAll('body > .okno-back.show, body > .sc-modal-back.show, body > .dok-lb.show')).pop() || null; }
+  function zgoUredi() {
+    clearTimeout(_zgo.ura); if (_zgo.sam) return;
+    if (document.body.classList.contains('meni-odprt') || document.querySelector('body > .okno-back, body > .sc-modal-back, body > .dok-lb')) {
+      if (zgoVnos()) return;
+      var mir = _zgo.mir - Date.now(); if (mir > 0) { _zgo.ura = setTimeout(zgoUredi, mir); return; }
+      try { history.pushState({ sloj: 1 }, ''); } catch (e) {}
+    } else if (zgoVnos()) _zgo.ura = setTimeout(zgoUmakni, 400);   // naslednje okno morda že prihaja
+  }
+  function zgoUmakni() {
+    if (_zgo.sam || !zgoVnos()) return;
+    _zgo.sam = true; clearTimeout(_zgo.varno);
+    _zgo.varno = setTimeout(function () { _zgo.sam = false; zgoUredi(); }, 1500);
+    history.back();
+  }
+  // Naslov strani (razdelek, mapa); dodaj = nov vnos v zgodovini. Če je zgoraj vnos okna, dobi pravi naslov tudi vnos pod njim.
+  function zgoNaslov(url, dodaj) {
+    try {
+      if (!_zgo.sam && (dodaj || !zgoVnos())) { clearTimeout(_zgo.ura); history[dodaj && !zgoVnos() ? 'pushState' : 'replaceState'](null, '', url); return; }
+      _zgo.caka = { url: url, dodaj: dodaj || !!(_zgo.caka && _zgo.caka.dodaj) };
+      history.replaceState({ sloj: 1 }, '', url); zgoUredi();
+    } catch (e) {}
+  }
+  function zgoZapriVrhnje(gib) {
+    var v = zgoVrhnje(); if (!v && !document.body.classList.contains('meni-odprt')) return false;
+    _zgo.gib = !!gib;   // stran je premaknil že gib telefona: okno se umakne brez animacije
+    if (gib) _zgo.mir = Date.now() + 700;   // Safari po gibu še drži sliko prejšnje strani; nov vnos bi jo zadržal za nekaj sekund
+    if (v) document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })); else zapriMeni();
+    _zgo.gib = false;
+    if (gib && v && !v.classList.contains('show')) v.style.display = 'none';
+    if (zgoVrhnje()) zgoUredi();   // okno ostaja (vprašanje, odprt spustni meni, shranjevanje)
+    return true;
+  }
+  window.addEventListener('popstate', function (e) {
+    var sam = _zgo.sam, c = _zgo.caka; _zgo.sam = false; clearTimeout(_zgo.varno);
+    if (zgoVnos()) { zgoUredi(); return; }   // Naprej na vnos okna, ki ga ni več
+    if (c) { _zgo.caka = null; try { history[c.dodaj ? 'pushState' : 'replaceState'](null, '', c.url); } catch (x) {} }
+    if (sam) { zgoUredi(); return; }
+    if (zgoZapriVrhnje(e.hasUAVisualTransition) || c) return;
+    dokIzNaslova(e.state);
+  });
+  if (window.MutationObserver) new MutationObserver(zgoUredi).observe(document.body, { childList: true });
   // ── Prijava na nizkih telefonih: ob dotiku polja se slogan skrije, da polja ostanejo nad tipkovnico ──
   // (iPhone bi sicer stran ob vsakem polju premaknil gor in nazaj dol). Samo ob dotiku — ne ob
   // samodejnem fokusu ob odprtju; med poljema (Naprej) razred ostane.
@@ -1645,22 +1736,13 @@
         t.toLocaleTimeString('sl-SI', { timeZone: tz, hour: '2-digit', minute: '2-digit' }) + (oz ? ' · ' + oz : '');
     };
     var back = document.createElement('div'); back.className = 'sc-modal-back';
-    back.innerHTML = '<div class="sc-modal spr-modal" role="dialog" aria-modal="true" aria-label="Posodobitve">' +
-      '<div class="spr-glava"><h4>Posodobitve</h4><button type="button" class="spr-x" aria-label="Zapri">' + IKO_ZAPRI + '</button></div>' +
-      '<p class="spr-pod">Trenutna različica ' + escape_(APP_VERZIJA) + '</p>' +
+    back.innerHTML = '<div class="sc-modal spr-modal" role="dialog" aria-modal="true"><h4>Posodobitve</h4><p class="obr-pod">Trenutna različica ' + escape_(APP_VERZIJA) + '</p>' +
       '<div class="spr-seznam">' + (Array.isArray(seznam) ? seznam : []).map(function (x) {
         var tr = String(x.v) === zdaj;
-        return '<section class="spr-v' + (tr ? ' zdaj' : '') + '"><div class="spr-vh"><b>' + escape_(String(x.v)) + '</b>' + (tr ? '<span class="spr-oz">Trenutna</span>' : '') +
-          '<span class="spr-d">' + escape_(casObjave(x)) + '</span></div>' +
+        return '<section class="spr-v' + (tr ? ' zdaj' : '') + '"><div class="spr-vh"><b>' + escape_(String(x.v)) + '</b>' + '<span class="spr-d">' + escape_(casObjave(x)) + '</span></div>' +
           '<ul>' + (x.t || []).map(function (t) { return '<li>' + escape_(String(t)) + '</li>'; }).join('') + '</ul></section>';
       }).join('') + '</div></div>';
-    document.body.appendChild(back);
-    requestAnimationFrame(function () { back.classList.add('show'); });
-    function zapri() { back.classList.remove('show'); document.removeEventListener('keydown', onKey); setTimeout(function () { if (back.parentNode) back.parentNode.removeChild(back); }, 180); }
-    function onKey(e) { if (e.key === 'Escape') zapri(); }
-    document.addEventListener('keydown', onKey);
-    back.querySelector('.spr-x').addEventListener('click', zapri);
-    back.addEventListener('click', function (e) { if (e.target === back) zapri(); });
+    obrazecOkno(back);
   }
   document.addEventListener('click', function (e) { if (e.target.closest && e.target.closest('.side-ver')) odpriSpremembe(); });
   // Klik na logotip (zgoraj levo) → Domov.
@@ -1699,6 +1781,12 @@
     if (_okno) oknoZapri(true);
     ARH_NEPOTRJENI = !!nepotrjeni; pojdi('arhiv');
     var o = $('arhivOrg'); if (o) { o.value = org || ''; o.dispatchEvent(new Event('change')); }
+  }
+  // En spremni list (iz reklamacije): iskanje pokaže samo njega in ga odpre
+  function arhivList(id) {
+    var l = LISTI.find(function (x) { return x.id === id; }); if (!l) return;
+    arhivZa(''); $('arhivIsci').value = l.number || ''; risiArhiv();
+    var v = document.querySelector('#arhivList .a-row[data-id="' + id + '"]'); if (v) odpriList(v);
   }
   // Fakture → »N listov še ni potrjenih · preglej«: Arhiv s to stranko in samo nepotrjenimi
   document.addEventListener('click', function (e) {
@@ -1745,19 +1833,20 @@
   }
   function pojdi(kam) {
     if (_okno) oknoZapri(true);
+    if (kam === 'ceniki') kam = 'artikli';   // star naslov razdelka
     // Admin & Konzola: samo lastnik.
     if ((kam === 'admin' || kam === 'dnevnik' || kam === 'konzola') && !JE_LASTNIK()) kam = 'domov';
     // Fakture so na voljo samo super adminom.
     if (kam === 'fakture' && !JE_SUPER()) kam = 'domov';
     // Dostop do razdelka po pravicah vloge (lastnik ima vedno vse).
-    if (!JE_LASTNIK() && ['racun', 'nastavitve', 'ceniki', 'ucinek'].indexOf(kam) < 0) {
+    if (!JE_LASTNIK() && ['racun', 'nastavitve', 'ucinek'].indexOf(kam) < 0) {
       var _r = ADMIN_RAZDELKI.some(function (s) { return s[0] === kam; });
       if (_r && !sme(kam, 'r')) kam = 'domov';
     }
     // Zaposleni vidi samo Pregled, Prisotnost in Moj račun.
     if (JE_ZAPOSLENI() && ['domov', 'prisotnost', 'racun'].indexOf(kam) < 0) kam = 'domov';
     // razdelek v naslovu (#arhiv): osvežitev ali ponovni zagon aplikacije na začetnem zaslonu ostane tu
-    try { var _h = kam === 'domov' ? location.pathname + location.search : '#' + kam; if ((location.hash || '') !== (kam === 'domov' ? '' : '#' + kam)) history.replaceState(null, '', _h); } catch (e) {}
+    try { var _h = kam === 'domov' ? location.pathname + location.search : '#' + kam; if ((location.hash || '') !== (kam === 'domov' ? '' : '#' + kam)) zgoNaslov(_h); } catch (e) {}
     document.querySelectorAll('.sec').forEach(s => {
       s.classList.toggle('hidden', s.id !== 'sec-' + kam);
     });
@@ -1785,13 +1874,12 @@
     if (kam === 'dostave') risiDostave();
     if (kam === 'katalog') risiKatalog();
     if (kam === 'uporabniki') loadUsers();
-    if (kam === 'nastavitve') { risiNastavitve(); napolniBio(); }
-    if (kam === 'racun') { napolniProfil(); }
+    if (kam === 'nastavitve') risiNastavitve();
+    if (kam === 'racun') { napolniProfil(); napolniBio(); }
     if (kam === 'konzola') { risiKonzola(); }
     if (kam === 'aplikacija') risiAplikacijo();
-    if (kam === 'dokumenti') risiDokumenti();
+    if (kam === 'dokumenti') { _dokVKosu = false; risiDokumenti(); }   // koš je bil odprt ob prejšnjem obisku
     if (kam === 'cipi') risiCipe();
-    if (kam === 'ceniki') risiCeniki();
     if (kam === 'prisotnost') risiPrisotnost();
     if (kam === 'statistika' || kam === 'ucinek') { if (LISTI_POLNI) LISTI_POLNI.then(function () { if (_secZdaj === kam) risiUcinek(); }); else risiUcinek(); }
     if (kam === 'artikli') risiArtikli();
@@ -1807,7 +1895,7 @@
      povprečje čez več tankanj pa se izravna; v kartici to tudi piše.
      Računi so v svojem bucketu »gorivo« (glej baza/55_gorivo.sql), ne med
      Dokumenti — tam ima pravila vse osebje, Gorivo pa je samo za vodstvo. */
-  var GORIVO = null, GOR_NAPAKA = null, GOR_URL = {}, _gorLeto = 'vse';
+  var GORIVO = null, GOR_URL = {}, GOR_URL_DO = {}, _gorLeto = 'vse';
   var GOR_CENE = null, GOR_CENE_NAPAKA = null, _gorCeneTecejo = false, _gorCeneZadnjiPoskus = 0;
   var GOR_MAX_MB = 10, GOR_DDV = 22;
 
@@ -1815,9 +1903,6 @@
   // zato sprememba DDV ne premakne preteklih tankanj.
   function gorNeto(znesek, ddv) { var d = (ddv == null ? GOR_DDV : Number(ddv)); return (Number(znesek) || 0) / (1 + d / 100); }
   function gorEurPar(bruto, ddv) { return cenaFmt(bruto) + '<small class="gor-neto">' + cenaFmt(gorNeto(bruto, ddv)) + '</small>'; }
-  // Uradna cena je objavljena na tri decimalke (2,012 €/l) — zaokrožitev na dve
-  // bi jo popačila prav tam, kjer se primerja s plačano.
-  function gorCena3(v) { return (Number(v) || 0).toLocaleString('sl-SI', { minimumFractionDigits: 3, maximumFractionDigits: 3 }) + ' €'; }
 
   // Uradna (najvišja dovoljena) maloprodajna cena dizla za ta dan — z gov.si.
   // Ni nujno cena, ki si jo plačal: servis sme prodajati ceneje, avtocestni dražje.
@@ -1874,36 +1959,40 @@
   function gorKmFmt(km) { return km == null ? '—' : stevilo(km) + ' km'; }
 
   async function naloziGorivo() {
-    try {
-      var r = await sb.from('fuel_logs')
+    var r = await deli('gorivo', function () {
+      return sb.from('fuel_logs')
         .select('id,datum,litri,znesek,ddv,km,tankal,opomba,storage_path,mime,velikost,created_at,popravil,popravljeno_at')
         .is('deleted_at', null).order('datum', { ascending: false }).order('created_at', { ascending: false });
-      if (r.error) throw r.error;
-      GORIVO = (r.data || []).map(function (x) {
-        return { id: x.id, datum: x.datum, litri: parseFloat(x.litri) || 0, znesek: parseFloat(x.znesek) || 0,
-          ddv: (x.ddv == null ? GOR_DDV : parseFloat(x.ddv)),
-          km: (x.km == null ? null : parseInt(x.km, 10)), tankal: x.tankal || '', opomba: x.opomba || '',
-          storage_path: x.storage_path || '', mime: x.mime || '', velikost: x.velikost || 0,
-          popravil: x.popravil || '', popravljeno_at: x.popravljeno_at || null };
-      });
-      GOR_NAPAKA = null;
-    } catch (e) {
-      // Prej bi seznam ostal prazen in videti bi bilo, kot da ni tankanj.
-      GORIVO = []; GOR_NAPAKA = (e && e.message) || String(e);
-    }
+    });
+    if (r.error) throw r.error;   // prejšnji podatki ostanejo
+    GORIVO = (r.data || []).map(function (x) {
+      return { id: x.id, datum: x.datum, litri: parseFloat(x.litri) || 0, znesek: parseFloat(x.znesek) || 0,
+        ddv: (x.ddv == null ? GOR_DDV : parseFloat(x.ddv)),
+        km: (x.km == null ? null : parseInt(x.km, 10)), tankal: x.tankal || '', opomba: x.opomba || '',
+        storage_path: x.storage_path || '', mime: x.mime || '', velikost: x.velikost || 0,
+        popravil: x.popravil || '', popravljeno_at: x.popravljeno_at || null };
+    });
   }
 
-  // Poraba na odsek: tankanja uredi po števcu naraščajoče in vsakemu pripiši
-  // prevožene km od prejšnjega ter l/100 km. Odsek brez enega od stanj števca
-  // ali z nesmiselno razliko ostane brez izračuna.
+  // Poraba na odsek: tankanja po datumu, odsek teče med zaporednima zanesljivima stanjema števca. Vanj gre tudi gorivo
+  // vmesnih tankanj brez stanja (sicer bi bila poraba prenizka). Zanesljiva stanja so najdaljše naraščajoče zaporedje:
+  // tipkarska napaka na števcu ne pokvari sosednjih odsekov.
   function gorPoraba(vrstice) {
-    var s = vrstice.filter(function (x) { return x.km != null; })
-      .slice().sort(function (a, b) { return a.km - b.km; });
-    var po = {};
-    for (var i = 1; i < s.length; i++) {
-      var d = s[i].km - s[i - 1].km;
-      if (d > 0 && s[i].litri > 0) po[s[i].id] = { km: d, l100: s[i].litri / d * 100 };
-    }
+    var s = vrstice.slice().sort(function (a, b) { return a.datum < b.datum ? -1 : a.datum > b.datum ? 1 : (a.km || 0) - (b.km || 0); });
+    var k = s.filter(function (x) { return x.km != null; }), dol = [], prej = [], naj = -1, velja = {};
+    k.forEach(function (x, i) {
+      dol[i] = 1; prej[i] = -1;
+      for (var j = 0; j < i; j++) if (k[j].km < x.km && dol[j] + 1 > dol[i]) { dol[i] = dol[j] + 1; prej[i] = j; }
+      if (naj < 0 || dol[i] > dol[naj]) naj = i;
+    });
+    for (; naj >= 0; naj = prej[naj]) velja[k[naj].id] = 1;
+    var po = {}, od = null, v = null;
+    s.forEach(function (x) {
+      if (v) { v.litri += x.litri; v.znesek += x.znesek; v.neto += gorNeto(x.znesek, x.ddv); }
+      if (!velja[x.id]) return;
+      if (od && v.litri > 0) po[x.id] = { km: x.km - od.km, l100: v.litri / (x.km - od.km) * 100, litri: v.litri, znesek: v.znesek, neto: v.neto };
+      od = x; v = { litri: 0, znesek: 0, neto: 0 };
+    });
     return po;
   }
 
@@ -1926,7 +2015,7 @@
       var n = gorNeto(x.znesek, x.ddv);
       litri += x.litri; znesek += x.znesek; neto += n;
       var p = poraba[x.id];
-      if (p) { kmSkup += p.km; litriMer += x.litri; znesekMer += x.znesek; netoMer += n; }
+      if (p) { kmSkup += p.km; litriMer += p.litri; znesekMer += p.znesek; netoMer += p.neto; }
     });
     return {
       litri: litri, znesek: znesek, neto: neto, km: kmSkup,
@@ -1940,10 +2029,10 @@
 
   async function gorPodpisiUrl(pot) {
     if (!pot) return null;
-    if (GOR_URL[pot]) return GOR_URL[pot];
+    if (GOR_URL[pot] && GOR_URL_DO[pot] > Date.now() + 60000) return GOR_URL[pot];
     try {
       var s = await sb.storage.from('gorivo').createSignedUrl(pot, 3600);
-      if (s && s.data && s.data.signedUrl) { GOR_URL[pot] = s.data.signedUrl; return GOR_URL[pot]; }
+      if (s && s.data && s.data.signedUrl) { GOR_URL[pot] = s.data.signedUrl; GOR_URL_DO[pot] = Date.now() + 3600000; return GOR_URL[pot]; }
     } catch (e) {}
     return null;
   }
@@ -1952,11 +2041,13 @@
     var box = $('gorList'); if (!box) return;
     if (!sme('gorivo', 'r')) { box.innerHTML = '<div class="empty"><h3>Gorivo za to vlogo ni na voljo</h3></div>'; return; }
     { var nb = $('gorNovoBtn'); nb.classList.toggle('hidden', !sme('gorivo', 'w')); if (!nb._vezan) { nb._vezan = true; nb.addEventListener('click', function () { gorObrazec(null); }); } }
-    if (GORIVO === null) {
-      pokaziNalaganje(box);
-      await naloziGorivo();
-    }
+    // znano takoj, sveže v ozadju
+    var prejG = GORIVO === null ? null : JSON.stringify(GORIVO);
+    if (prejG === null) pokaziNalaganje(box); else gorRisi();
+    try { await naloziGorivo(); }
+    catch (e) { if (GORIVO === null) { napakaZnova(box, e, risiGorivo); return; } }
     if (GOR_CENE === null) await naloziCeneGoriva();
+    if (prejG !== null && JSON.stringify(GORIVO) === prejG) { osveziCeneGoriva(); return; }
     gorRisi();
     // Uradne cene dopolnimo v ozadju — izris ne čaka na gov.si.
     osveziCeneGoriva().then(function (novo) { if (novo) gorRisi(); });
@@ -1964,10 +2055,6 @@
 
   function gorRisi() {
     var box = $('gorList'); if (!box) return;
-    if (GOR_NAPAKA) {
-      box.innerHTML = '<div class="empty"><h3>Nalaganje ni uspelo</h3><p class="u-sub">' + escape_(GOR_NAPAKA) + '</p></div>';
-      return;
-    }
     var vse = gorIzbrane();
     var poraba = gorPoraba(GORIVO || []);
     var p = gorPovzetek(vse, poraba);
@@ -1980,7 +2067,7 @@
 
     var stat = function (oznaka, v, pod) { return '<div class="stat"><div class="stat-num">' + v + '</div><div class="stat-lab">' + oznaka + '</div>' + (pod ? '<div class="stat-sub">' + pod + '</div>' : '') + '</div>'; };
     var dnevi = vse.map(function (x) { return x.datum; }).sort(), od = dnevi[0], doo = dnevi[dnevi.length - 1];
-    var kart = '<div class="dom-kart uc-povz"><div class="stat-grid"><h3 class="dom-kart-h">' + (od === doo ? datum(od) : datum(od) + ' – ' + datum(doo)) + '</h3>' +
+    var kart = '<div class="dom-kart uc-povz"><div class="stat-grid"><h3 class="dom-kart-h">' + obdobje(od, doo) + '</h3>' +
       stat('Gorivo', gorLitriFmt(p.litri), p.km > 0 ? stevilo(p.km) + ' km' : '') +
       stat('Strošek', p.znesek >= 1000 ? stevilo(Math.round(p.znesek)) + '\u00a0€' : cenaFmt(p.znesek), (p.znesek >= 1000 ? stevilo(Math.round(p.neto)) + '\u00a0€' : cenaFmt(p.neto)) + ' brez DDV') +
       stat('Cena na liter', p.cenaL != null ? cenaFmt(p.cenaL) : '—', p.cenaLneto != null ? cenaFmt(p.cenaLneto) + ' brez DDV' : '') +
@@ -1991,7 +2078,7 @@
       var po = poraba[x.id];
       var racun = x.storage_path
         ? '<button type="button" class="gor-rac" data-rac="' + escape_(x.id) + '" title="Odpri račun" aria-label="Odpri račun">' + GOR_IKONA_PDF + '</button>'
-        : lahkoPise ? '<button type="button" class="link-btn" data-ur="' + escape_(x.id) + '">Dodaj<span class="g-rac-b"> račun</span></button>' : '';
+        : lahkoPise ? '<button type="button" class="link-btn gor-dod" data-ur="' + escape_(x.id) + '" title="Dodaj račun" aria-label="Dodaj račun"><span>Dodaj</span>' + GOR_IKONA_BREZ + '</button>' : '';
       return '<tr>' +
         '<td class="g-dat">' + datum(x.datum) + '</td>' +
         '<td class="g-lit pris-ure">' + gorLitriFmt(x.litri) + '</td>' +
@@ -2028,6 +2115,7 @@
     });
   }
 
+  var GOR_IKONA_BREZ = '<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/><path d="M12 11.5v6"/><path d="M9 14.5h6"/></svg>';
   var GOR_IKONA_PDF = '<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/><path d="M9 14h6"/><path d="M9 17h4"/></svg>';
 
   /* Obrazec za novo tankanje ali urejanje obstoječega. rec = null → novo. */
@@ -2035,16 +2123,16 @@
     if (!sme('gorivo', 'w')) { toast('Za to vlogo vnos ni dovoljen.'); return; }
     var nov = !rec;
     var back = document.createElement('div');
-    back.className = 'sc-modal-back show';
+    back.className = 'sc-modal-back';
     back.innerHTML = '<div class="sc-modal gor-modal" role="dialog" aria-modal="true">' +
       '<h4>' + (nov ? 'Novo tankanje' : 'Uredi tankanje') + '</h4>' +
       '<div class="ur-form">' +
       '<div class="ur-grid ur-grid-3 gor-polja">' +
       '<label class="ur-f"><span>Datum</span><input type="date" data-datum value="' + escape_(nov ? danes10() : rec.datum) + '"></label>' +
-      '<label class="ur-f"><span>Litri</span><input type="number" step="0.01" min="0" inputmode="decimal" data-litri value="' + (nov ? '' : rec.litri) + '"></label>' +
-      '<label class="ur-f"><span>Cena na liter (€ z DDV)</span><input type="number" step="0.001" min="0" inputmode="decimal" data-cenal></label>' +
-      '<label class="ur-f"><span>Znesek (€ z DDV)</span><input type="number" step="0.01" min="0" inputmode="decimal" data-znesek value="' + (nov ? '' : rec.znesek) + '"><small data-neto></small></label>' +
-      '<label class="ur-f"><span>Stanje števca (km)</span><input type="number" step="1" min="0" inputmode="numeric" data-km value="' + (nov || rec.km == null ? '' : rec.km) + '"></label>' +
+      '<label class="ur-f"><span>Litri</span><input type="text" inputmode="decimal" autocomplete="off" data-litri value="' + (nov ? '' : vnosZapis(rec.litri)) + '"></label>' +
+      '<label class="ur-f"><span>Cena na liter z DDV (€)</span><input type="text" inputmode="decimal" autocomplete="off" data-cenal></label>' +
+      '<label class="ur-f"><span>Znesek z DDV (€)</span><input type="text" inputmode="decimal" autocomplete="off" data-znesek value="' + (nov ? '' : vnosZapis(rec.znesek, 2)) + '"><small data-neto></small></label>' +
+      '<label class="ur-f"><span>Stanje števca (km)</span><input type="text" inputmode="numeric" autocomplete="off" data-km value="' + (nov || rec.km == null ? '' : rec.km) + '"></label>' +
       '<label class="ur-f"><span>Tankal</span><input type="text" data-tankal maxlength="60" value="' + escape_(nov ? (JAZIME || '') : rec.tankal) + '"></label>' +
       '</div>' +
       '<label class="ur-f"><span>Opomba</span><input type="text" data-opomba maxlength="200" value="' + escape_(nov ? '' : rec.opomba) + '"></label>' +
@@ -2054,14 +2142,12 @@
       '<div class="sc-modal-acts">' +
       (nov ? '' : '<button type="button" class="sc-modal-btn danger" data-brisi>Izbriši</button>') +
       '<button type="button" class="sc-modal-btn ghost" data-no>Prekliči</button>' +
-      '<button type="button" class="sc-modal-btn primary" data-yes>' + (nov ? 'Shrani' : 'Shrani spremembe') + '</button>' +
+      '<button type="button" class="sc-modal-btn primary" data-yes>' + (nov ? 'Dodaj' : 'Shrani') + '</button>' +
       '</div></div>';
-    document.body.appendChild(back);
-    _modalA11y(back);
+    var zapri = obrazecOkno(back);
 
     var q = function (s2) { return back.querySelector(s2); };
     var msg = q('[data-msg]'), racst = q('[data-racst]');
-    function zapri() { back.remove(); _modalVrniFokus(); }
 
     // Cena se predizpolni z uradno za izbrani dan, znesek pa sledi litrom —
     // dokler ju uporabnik ne vpiše sam. Ko vpiše, portal njegove vrednosti ne
@@ -2070,33 +2156,33 @@
     var cenaRocno = !nov, znesekRocno = !nov;
 
     function osveziNeto() {
-      var z = parseFloat(q('[data-znesek]').value);
+      var z = vnosStevilo(q('[data-znesek]').value);
       q('[data-neto]').textContent = z > 0 ? cenaFmt(gorNeto(z, GOR_DDV)) + ' brez DDV' : '';
     }
     function izracunajZnesek() {
       if (znesekRocno) return;
-      var l = parseFloat(q('[data-litri]').value), c = parseFloat(q('[data-cenal]').value);
-      if (l > 0 && c > 0) { q('[data-znesek]').value = (Math.round(l * c * 100) / 100).toFixed(2); osveziNeto(); }
+      var l = vnosStevilo(q('[data-litri]').value), c = vnosStevilo(q('[data-cenal]').value);
+      if (l > 0 && c > 0) { q('[data-znesek]').value = vnosZapis(Math.round(l * c * 100) / 100, 2); osveziNeto(); }
     }
     function nastaviUradnoCeno() {
       var c = gorUradnaCena(q('[data-datum]').value);
-      q('[data-cenal]').placeholder = c ? String(c.dizel).replace('.', ',') : '';
-      if (!cenaRocno) { q('[data-cenal]').value = c ? c.dizel : ''; izracunajZnesek(); }
+      q('[data-cenal]').placeholder = c ? vnosZapis(c.dizel) : '';
+      if (!cenaRocno) { q('[data-cenal]').value = c ? vnosZapis(c.dizel) : ''; izracunajZnesek(); }
     }
 
-    if (!nov) q('[data-cenal]').value = rec.litri > 0 ? (Math.round(rec.znesek / rec.litri * 1000) / 1000) : '';
+    if (!nov) q('[data-cenal]').value = rec.litri > 0 ? vnosZapis(rec.znesek / rec.litri) : '';
     nastaviUradnoCeno();
     osveziNeto();
 
     q('[data-datum]').addEventListener('change', nastaviUradnoCeno);
-    q('[data-litri]').addEventListener('input', izracunajZnesek);
-    q('[data-cenal]').addEventListener('input', function () { cenaRocno = true; izracunajZnesek(); });
-    q('[data-znesek]').addEventListener('input', function () {
-      znesekRocno = true; cenaRocno = true;
-      var l = parseFloat(q('[data-litri]').value), z = parseFloat(q('[data-znesek]').value);
-      if (l > 0 && z >= 0 && !isNaN(z)) q('[data-cenal]').value = Math.round(z / l * 1000) / 1000;
-      osveziNeto();
-    });
+    // litri × cena = znesek: ob spremembi enega se preračuna tisti, ki ni bil vpisan
+    function izracunajCeno() {
+      var l = vnosStevilo(q('[data-litri]').value), z = vnosStevilo(q('[data-znesek]').value);
+      if (l > 0 && z > 0) q('[data-cenal]').value = vnosZapis(z / l);
+    }
+    q('[data-litri]').addEventListener('input', function () { if (znesekRocno) izracunajCeno(); else izracunajZnesek(); });
+    q('[data-cenal]').addEventListener('input', function () { cenaRocno = true; znesekRocno = false; izracunajZnesek(); });
+    q('[data-znesek]').addEventListener('input', function () { znesekRocno = true; cenaRocno = true; izracunajCeno(); osveziNeto(); });
 
     // račun: priložen že prej, izbran zdaj ali brez
     var racDat = q('[data-rac]');
@@ -2111,17 +2197,16 @@
     q('[data-odstrani]').addEventListener('click', function () { racDat.value = ''; back._odstraniRacun = !nov && !!rec.storage_path; racRisi(); });
     racRisi();
 
-    var koncaj = modalVaruj(back, zapri);
-    q('[data-no]').addEventListener('click', koncaj);
-    back.addEventListener('click', function (e) { if (e.target === back) koncaj(); });
+    back._koncaj = modalVaruj(back, zapri);
 
     var brisi = q('[data-brisi]');
     if (brisi) brisi.addEventListener('click', async function () {
       var ok = await potrdiModal({ naslov: 'Izbriši tankanje?', nevarno: true,
         sporocilo: datum(rec.datum) + ' · ' + gorLitriFmt(rec.litri) + ' · ' + cenaFmt(rec.znesek), potrdi: 'Izbriši' });
       if (!ok) return;
-      msg.textContent = 'Brišem …';
+      zaseden(brisi, true);
       var r = await sb.from('fuel_logs').update({ deleted_at: new Date().toISOString() }).eq('id', rec.id);
+      zaseden(brisi, false);
       if (r.error) { napakaObr(msg, napakaBesedilo(r.error)); return; }
       logDodaj('Gorivo', 'Izbrisano', 'Tankanje ' + datum(rec.datum) + ' · ' + gorLitriFmt(rec.litri));
       GORIVO = (GORIVO || []).filter(function (x) { return x.id !== rec.id; });
@@ -2129,12 +2214,13 @@
       toastIzbris('Tankanje je izbrisano', 'fuel_logs', 'id', rec.id, function () { GORIVO = [rec].concat((GORIVO || []).filter(function (x) { return x.id !== rec.id; })).sort(function (a, b) { return a.datum < b.datum ? 1 : (a.datum > b.datum ? -1 : 0); }); gorRisi(); });
     });
 
+    function zaseden(b, da) { back.querySelectorAll('.sc-modal-acts button').forEach(function (x) { x.disabled = da; }); b.classList.toggle('nalaga', da); }
     q('[data-yes]').addEventListener('click', async function () {
-      var dat = q('[data-datum]').value;
-      var litri = parseFloat(q('[data-litri]').value);
-      var znesek = parseFloat(q('[data-znesek]').value);
-      var kmStr = q('[data-km]').value.trim();
-      var km = kmStr === '' ? null : parseInt(kmStr, 10);
+      var btn = this, dat = q('[data-datum]').value;
+      var litri = vnosStevilo(q('[data-litri]').value);
+      var znesek = vnosStevilo(q('[data-znesek]').value);
+      var kmStr = q('[data-km]').value.replace(/[\s.]/g, '').replace(/km$/i, '');   // »123.456 km«
+      var km = kmStr === '' ? null : /^\d+$/.test(kmStr) ? parseInt(kmStr, 10) : NaN;
       var tankal = q('[data-tankal]').value.trim();
       var opomba = q('[data-opomba]').value.trim();
       var dat10 = danes10();
@@ -2142,7 +2228,7 @@
       if (!dat) { napakaObr(msg, 'Vpiši datum.', q('[data-datum]')); return; }
       if (dat > dat10) { napakaObr(msg, 'Datum je v prihodnosti.', q('[data-datum]')); return; }
       if (!(litri > 0)) { napakaObr(msg, 'Vpiši litre.', q('[data-litri]')); return; }
-      if (!(znesek >= 0) || isNaN(znesek)) { napakaObr(msg, 'Vpiši znesek.', q('[data-znesek]')); return; }
+      if (znesek == null || !(znesek >= 0)) { napakaObr(msg, 'Vpiši znesek.', q('[data-znesek]')); return; }
       if (kmStr !== '' && (isNaN(km) || km < 0)) { napakaObr(msg, 'Stanje števca ni veljavno.', q('[data-km]')); return; }
 
       // Števec ne sme nazaj: to bi pokvarilo izračun porabe, zato raje opozorimo.
@@ -2151,7 +2237,7 @@
           .sort(function (a, b) { return a.datum < b.datum ? 1 : -1; })[0];
         if (prej && km < prej.km) {
           var vseeno = await potrdiModal({ naslov: 'Števec gre nazaj', potrdi: 'Vseeno shrani',
-            sporocilo: 'Zadnje zabeleženo stanje (' + datum(prej.datum) + ') je ' + stevilo(prej.km) + ' km, tu pa ' + stevilo(km) + ' km. Poraba za ta odsek se ne bo izračunala.' });
+            sporocilo: 'Zadnje stanje (' + datum(prej.datum) + ') je ' + stevilo(prej.km) + ' km, tu pa ' + stevilo(km) + ' km.' });
           if (!vseeno) return;
         }
       }
@@ -2159,7 +2245,7 @@
       var f = q('[data-rac]').files && q('[data-rac]').files[0];
       if (f && f.size > GOR_MAX_MB * 1024 * 1024) { napakaObr(msg, 'Račun je večji od ' + GOR_MAX_MB + ' MB.', q('[data-rac-izberi]')); return; }
 
-      napakaObr(msg, ''); msg.textContent = nov ? 'Shranjujem …' : 'Posodabljam …';
+      napakaObr(msg, ''); zaseden(btn, true);   // dvojni pritisk ne doda dveh tankanj
       try {
         var polja = { datum: dat, litri: litri, znesek: znesek, ddv: (nov ? GOR_DDV : (rec.ddv != null ? rec.ddv : GOR_DDV)), km: km, tankal: tankal || null, opomba: opomba || null };
 
@@ -2177,15 +2263,16 @@
         var staraPot = rec && rec.storage_path;
         var res;
         if (nov) {
-          res = await sb.from('fuel_logs').insert(polja).select('id,datum,litri,znesek,ddv,km,tankal,opomba,storage_path,mime,velikost,popravil,popravljeno_at').single();
+          back._id = back._id || novUuid();   // izgubljen odgovor in nov poskus: isto tankanje
+          res = await sb.from('fuel_logs').upsert(Object.assign({ id: back._id }, polja), { onConflict: 'id' }).select('id,datum,litri,znesek,ddv,km,tankal,opomba,storage_path,mime,velikost,popravil,popravljeno_at').single();
         } else {
           polja.popravil = JAZIME || 'osebje';
           polja.popravljeno_at = new Date().toISOString();
           res = await sb.from('fuel_logs').update(polja).eq('id', rec.id).select('id,datum,litri,znesek,ddv,km,tankal,opomba,storage_path,mime,velikost,popravil,popravljeno_at').single();
         }
         if (res.error) {
-          // Vrstica ni nastala — naložene datoteke ne puščamo za sabo.
-          if (novaPot) { try { await sb.storage.from('gorivo').remove([novaPot]); } catch (e2) {} }
+          // Baza je vrstico zavrnila: naložene datoteke ne puščamo za sabo. Brez odgovora (izpad) ostane, vrstica je lahko shranjena.
+          if (novaPot && res.error.code) { try { await sb.storage.from('gorivo').remove([novaPot]); } catch (e2) {} }
           throw res.error;
         }
         // Šele ko je zapis res shranjen, pospravimo staro datoteko.
@@ -2198,16 +2285,16 @@
           storage_path: d2.storage_path || '', mime: d2.mime || '', velikost: d2.velikost || 0,
           popravil: d2.popravil || '', popravljeno_at: d2.popravljeno_at || null };
         GORIVO = GORIVO || [];
-        if (nov) GORIVO.push(vrsta);
+        if (nov) GORIVO = GORIVO.filter(function (x) { return x.id !== vrsta.id; }).concat(vrsta);
         else GORIVO = GORIVO.map(function (x) { return x.id === vrsta.id ? vrsta : x; });
         GORIVO.sort(function (a, b) { return a.datum < b.datum ? 1 : (a.datum > b.datum ? -1 : 0); });
 
         logDodaj('Gorivo', nov ? 'Dodano' : 'Urejeno', 'Tankanje ' + datum(dat) + ' · ' + gorLitriFmt(litri) + ' · ' + cenaFmt(znesek));
         zapri();
-        toast(nov ? 'Tankanje shranjeno.' : 'Tankanje posodobljeno.');
+        toast(nov ? 'Tankanje je dodano' : 'Tankanje je shranjeno');
         gorRisi();
       } catch (e) {
-        napakaObr(msg, napakaBesedilo(e));
+        napakaObr(msg, napakaBesedilo(e)); zaseden(btn, false);
       }
     });
 
@@ -2217,7 +2304,17 @@
   /* ══════════ PRISOTNOST (registracija delovnega časa) ══════════ */
   var ZAPOSLENI = null, PRISDOG = null, _prisDan = null, _prisMesec = false;
   var PRIS_UPO = [], PRIS_UPO_MAP = {};   // uporabniki portala (za povezavo zaposleni ↔ uporabnik)
+  var _prisBlok = 'zaposleni';   // zavihek razdelka: 'zaposleni' | 'evidenca'
   var _prisView = 'dan', _prisOseba = null;   // pogled: 'dan' | 'mesec' | 'oseba'
+  // Izbira meseca: brskalnik brez <input type="month"> (Safari na Macu, Firefox) dobi seznam mesecev z enako vrednostjo (YYYY-MM)
+  var MESEC_POLJE = (function () { var i = document.createElement('input'); i.setAttribute('type', 'month'); return i.type === 'month'; })();
+  function mesecPlus(m, n) { return isoLokalno(new Date(+m.slice(0, 4), +m.slice(5, 7) - 1 + n, 1)).slice(0, 7); }
+  function mesecPolje(atributi, v, naj) {
+    if (MESEC_POLJE) return '<input type="month" ' + atributi + ' value="' + v + '"' + (naj ? ' max="' + naj + '"' : '') + '>';
+    var o = '', vrh = naj || mesecPlus(danes10().slice(0, 7), 1); if (v > vrh) vrh = v;
+    for (var i = 0, m = vrh; i < 36 || m >= v; i++, m = mesecPlus(m, -1)) o += '<option value="' + m + '"' + (m === v ? ' selected' : '') + '>' + _mesecLabel(m) + '</option>';
+    return '<select ' + atributi + '>' + o + '</select>';
+  }
   function dniVMesecu(kljuc7) { var l = kljuc7.split('-'); return new Date(+l[0], +l[1], 0).getDate(); }
   // Premik obdobja: v dnevnem pogledu ±1 dan, v mesečnem/osebnem ±1 mesec.
   function prisPremakni(delta) {
@@ -2251,27 +2348,37 @@
     var r = new Date(Date.now() - 62 * 24 * 3600 * 1000);
     var recent = r.getFullYear() + '-' + ('0' + (r.getMonth() + 1)).slice(-2) + '-' + ('0' + r.getDate()).slice(-2);
     var dan = monthStart < recent ? monthStart : recent;   // ISO nizi se primerjajo leksikografsko
-    return new Date(dan + 'T00:00:00Z').toISOString();
+    return new Date(dan + 'T00:00:00').toISOString();   // lokalna polnoč
   }
-  async function naloziPrisDog() {
-    var meja = _prisMejaISO();
-    var r = await vseVrstice(function (a, b) {
-      return sb.from('att_events').select('id,employee_id,terminal_id,ts,type,source,potrjeno').gte('ts', meja).order('ts', { ascending: true }).range(a, b);
-    });
-    PRISDOG = (r && r.data) ? r.data : [];
+  var _prisOd = '', _prisDogP = null, _prisNapaka = null;   // od kdaj so vpisi naloženi · zadnje branje · napaka branja prikazanega obdobja
+  function naloziPrisDog() {
+    var meja = _prisMejaISO(), moj = _prisDogP = (async function () {
+      var r = await vseVrstice(function (a, b) {
+        return sb.from('att_events').select('id,employee_id,terminal_id,ts,type,source,potrjeno').gte('ts', meja).order('ts', { ascending: true }).order('id').range(a, b);
+      });
+      if (_prisDogP !== moj) return _prisDogP;   // medtem je izbrano drugo obdobje: velja novejše branje (pozen odgovor bi zamenjal mesec na zaslonu)
+      if (r.error) throw r.error;   // prejšnji podatki ostanejo: prazna evidenca ne sme biti videti kot »ni ur«
+      PRISDOG = r.data || []; _prisOd = meja;
+    })();
+    return moj;
   }
-  // Po menjavi obdobja (mesec/dan): donaloži dogodke za prikazano obdobje in znova izriši.
+  // Po menjavi obdobja: novo obdobje je takoj na zaslonu (že naloženi vpisi ali nalaganje), nato sveži podatki.
   async function prisObdobje() {
-    try { await naloziPrisDog(); } catch (e) {}
+    _prisNapaka = null; prisRender();
+    try { await naloziPrisDog(); } catch (e) { if (_prisMejaISO() < _prisOd) _prisNapaka = e; else toast(napakaBesedilo(e)); }
     prisRender();
   }
+  // Prikazano obdobje še ni naloženo → nalagalna črta ali napaka; sicer prazno
+  function prisCaka() { return _prisMejaISO() < _prisOd ? (_prisNapaka ? '<div data-prisnapaka></div>' : NALAGANJE) : ''; }
+  function prisCakaVezi(box) { var n = box.querySelector('[data-prisnapaka]'); if (n) napakaZnova(n, _prisNapaka, prisObdobje); }
   async function naloziPrisotnost() {
     // žeton kartice ni berljiv (68_kartice_skrite.sql) — portal vidi le, ali je kartica dodeljena
     var e = await sb.from('employees').select('id,org_id,ime,ima_kartico,active,created_at,profile_id').order('ime');
     if (e.error && /profile_id|column|schema/i.test(e.error.message || '')) {
       e = await sb.from('employees').select('id,org_id,ime,ima_kartico,active,created_at').order('ime');   // pred migracijo 48
     }
-    ZAPOSLENI = e.error ? [] : (e.data || []).sort(function (a, b) { return String(a.ime).localeCompare(String(b.ime), 'sl'); });
+    if (e.error) throw e.error;
+    ZAPOSLENI = (e.data || []).sort(function (a, b) { return String(a.ime).localeCompare(String(b.ime), 'sl'); });
     // Uporabniki portala (e-pošta + geslo) — za povezavo z zaposlenim. Napake tiho spregledamo.
     try {
       var pu = await sb.from('profiles').select('id,email,full_name').order('email');
@@ -2280,31 +2387,66 @@
     PRIS_UPO_MAP = {}; PRIS_UPO.forEach(function (u) { PRIS_UPO_MAP[u.id] = u; });
     await naloziPrisDog();
   }
+  // Zadnji vpis osebe do tega trenutka (vnaprej vpisan odhod še ne pomeni, da je oseba odšla)
   function prisZadnji(empId) {
-    var last = null;
-    for (var i = 0; i < PRISDOG.length; i++) { var d = PRISDOG[i]; if (d.employee_id === empId && (!last || d.ts > last.ts)) last = d; }
+    var last = null, zdaj = Date.now();
+    PRISDOG.forEach(function (d) { if (d.employee_id === empId && (!last || d.ts > last.ts || (d.ts === last.ts && d.type === 'in')) && new Date(d.ts) <= zdaj) last = d; });
     return last;
   }
-  // Pari prihod/odhod za ključ dneva ('YYYY-MM-DD') ali meseca ('YYYY-MM').
-  function prisPari(empId, kljuc) {
-    var evs = PRISDOG.filter(function (d) { return d.employee_id === empId && d.ts.slice(0, kljuc.length) === kljuc; })
-      .sort(function (a, b) { return a.ts < b.ts ? -1 : 1; });
-    var pari = [], odprt = null, sek = 0;
-    evs.forEach(function (d) {
-      if (d.type === 'in') { if (!odprt) odprt = d; }
-      else if (d.type === 'out') { if (odprt) { pari.push([odprt, d]); sek += (new Date(d.ts) - new Date(odprt.ts)) / 1000; odprt = null; } }
+  // ── Izmene ── Vpisi ene osebe → izmene {dan, in, out, sek}. Izmena je na dnevu prihoda (lokalni čas), tudi če se konča
+  // po polnoči. Odhod sodi k prihodu isti dan do 16 h, čez polnoč do 12 h; potem je bila odjava pozabljena: naslednji prihod
+  // začne novo izmeno, poznejši odhod je brez para. Isto pravilo ima strežnik (funkcija punch). Odvečen prihod med izmeno se
+  // ne šteje. Vpisan odhod velja do 16 h tudi čez polnoč (ročni vnos).
+  var PRIS_NAJ_SEK = 57600, PRIS_NOC_SEK = 43200;
+  function izmenaMogoca(od, doo) { return (new Date(doo) - new Date(od)) / 1000 <= (danLocal(od) === danLocal(doo) ? PRIS_NAJ_SEK : PRIS_NOC_SEK); }
+  // Trajanje med izpisanima urama: kartica zapiše tudi sekunde, na zaslonu so minute (06:08–15:14 je 9 h 6 min, vsote se ujemajo z vrsticami)
+  function sekMed(od, doo) { return (Math.floor(new Date(doo) / 60000) - Math.floor(new Date(od) / 60000)) * 60; }
+  function izmene(dogodki) {
+    var out = [], o = null;
+    // ob istem času najprej odhod: izmeni 06–14 in 14–22 se stikata
+    dogodki.slice().sort(function (a, b) { return a.ts < b.ts ? -1 : a.ts > b.ts ? 1 : a.type === b.type ? 0 : a.type === 'out' ? -1 : 1; }).forEach(function (d) {
+      var sek = o ? sekMed(o.in.ts, d.ts) : 0;
+      if (d.type === 'in') { if (!o || !izmenaMogoca(o.in.ts, d.ts)) { o = { dan: danLocal(d.ts), in: d, out: null, sek: 0 }; out.push(o); } }
+      else if (d.type === 'out' && o) { if (sek <= PRIS_NAJ_SEK) { o.out = d; o.sek = sek; } o = null; }
     });
-    return { pari: pari, odprt: odprt, sek: sek };
+    return out;
+  }
+  // Izmene vseh oseb, enkrat na nalaganje (id zaposlenega → izmene)
+  function izmenePoOsebah(dogodki) {
+    if (dogodki._izm && dogodki._izmN === dogodki.length) return dogodki._izm;
+    var po = {}; dogodki.forEach(function (d) { (po[d.employee_id] = po[d.employee_id] || []).push(d); });
+    Object.keys(po).forEach(function (id) { po[id] = izmene(po[id]); });
+    dogodki._izm = po; dogodki._izmN = dogodki.length;
+    return po;
+  }
+  // Izmena brez odhoda šteje do tega trenutka, dokler jo prislon kartice še lahko zaključi
+  function izmenaTece(prihod) { var zdaj = Date.now(), s = prihod ? sekMed(prihod.ts, zdaj) : -1; return s >= 0 && izmenaMogoca(prihod.ts, zdaj) ? s : 0; }
+  // Izmene osebe za dan ('YYYY-MM-DD'), mesec ('YYYY-MM') ali vse ('')
+  function prisPari(empId, kljuc) {
+    var r = { pari: [], odprti: [], odprt: null, sek: 0, tece: 0 };
+    (izmenePoOsebah(PRISDOG)[empId] || []).forEach(function (x) {
+      if (x.dan.slice(0, kljuc.length) !== kljuc) return;
+      if (x.out) { r.pari.push([x.in, x.out]); r.sek += x.sek; } else { r.odprti.push(x.in); r.odprt = x.in; r.tece = izmenaTece(x.in); }
+    });
+    return r;
+  }
+  // Sekunde dela vseh zaposlenih v obdobju; velja(dan) izbere dneve. Povsod enako (Domov, Prisotnost, Statistika): zaključene
+  // izmene in izmene, ki še tečejo. Samo izvoz šteje zaključene.
+  function sekDela(dogodki, velja) {
+    var po = izmenePoOsebah(dogodki), sek = 0;
+    Object.keys(po).forEach(function (id) { po[id].forEach(function (x) { if (velja(x.dan)) sek += x.out ? x.sek : izmenaTece(x.in); }); });
+    return sek;
   }
   // Povzetek obdobja (dan ali mesec) za enega zaposlenega: št. dni + skupne sekunde.
   function prisPovzetek(empId, kljuc) {
     var r = prisPari(empId, kljuc);
-    var dnevi = {}; r.pari.forEach(function (p) { dnevi[p[0].ts.slice(0, 10)] = true; });
-    return { dni: Object.keys(dnevi).length, sek: r.sek, pari: r.pari, odprt: r.odprt };
+    var dnevi = {}; r.pari.forEach(function (p) { dnevi[danLocal(p[0].ts)] = true; });
+    var zakljuceni = Object.keys(dnevi).length; if (r.tece) dnevi[danLocal(r.odprt.ts)] = true;
+    return { dni: zakljuceni, sek: r.sek, dniZdaj: Object.keys(dnevi).length, sekZdaj: r.sek + r.tece, pari: r.pari, odprt: r.odprt };   // …Zdaj: z izmeno, ki teče (zaslon); brez: zaključeno (izvoz)
   }
   // Ali ima zaposleni kakršenkoli dogodek v obdobju (kljuc = dan 'YYYY-MM-DD' ali mesec 'YYYY-MM').
   function prisImaDogodke(empId, kljuc) {
-    for (var i = 0; i < PRISDOG.length; i++) { var d = PRISDOG[i]; if (d.employee_id === empId && d.ts.slice(0, kljuc.length) === kljuc) return true; }
+    for (var i = 0; i < PRISDOG.length; i++) { var d = PRISDOG[i]; if (d.employee_id === empId && danLocal(d.ts).slice(0, kljuc.length) === kljuc) return true; }
     return false;
   }
   // Zaposleni za prikaz v Evidenci: aktivni + deaktivirani, ki imajo v obdobju ure.
@@ -2321,11 +2463,9 @@
       return '<span class="pris-chip pris-pair"><label class="pris-pot" title="Potrjeno"><input type="checkbox" class="pris-pair-chk" data-cpair="' + ids + '"' + (pot ? ' checked' : '') + ' aria-label="Potrjeno ' + ura + '"></label>' +
         '<button type="button" class="pris-chip-t" data-editpair="' + ids + '" title="Uredi">' + ura + '</button></span>';
     });
-    if (r.odprt) chips.push('<span class="pris-chip open"><button type="button" class="pris-chip-t" data-editpair="' + r.odprt.id + '" title="Uredi">' + 'od ' + uraMin(r.odprt.ts) + '</button></span>');
-    return { html: chips.join(' '), sek: r.sek, pari: r.pari };
+    r.odprti.forEach(function (d) { chips.push('<span class="pris-chip open"><button type="button" class="pris-chip-t" data-editpair="' + d.id + '" title="Uredi">' + 'od ' + uraMin(d.ts) + '</button></span>'); });
+    return { html: chips.join(' '), sek: r.sek + r.tece, pari: r.pari };
   }
-  function decimalneUre(sek) { return (Math.round(sek / 3600 * 100) / 100).toString().replace('.', ','); }
-  function csvC(s) { s = String(s == null ? '' : s); return /[";\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; }
 
   /* \u2500\u2500 Minimalni zapisovalnik XLSX (pravi Excel, brez knji\u017enice) \u2500\u2500 */
   function _xCrc32(buf) { var crc = 0xFFFFFFFF; for (var i = 0; i < buf.length; i++) { crc ^= buf[i]; for (var j = 0; j < 8; j++) crc = (crc >>> 1) ^ (0xEDB88320 & -(crc & 1)); } return (crc ^ 0xFFFFFFFF) >>> 0; }
@@ -2412,7 +2552,7 @@
   async function prisIzvoz() {
     var mesecKljuc = _prisDan.slice(0, 7);
     // Zagotovi, da so naloženi dogodki za izvoženi mesec (tudi če PRISDOG še ne pokriva tega meseca).
-    try { await naloziPrisDog(); } catch (e) {}
+    try { await naloziPrisDog(); } catch (e) { toast('Izvoz ni uspel. ' + napakaBesedilo(e)); return; }
     // Izvozimo ISTE zaposlene kot v Evidenci: aktivne + deaktivirane, ki imajo v tem mesecu ure
     // (prej so bili v izvozu samo aktivni → deaktivirani z urami, npr. sezonci, so manjkali).
     var osebe = prisOsebeZaEvidenco(mesecKljuc);
@@ -2423,7 +2563,7 @@
     var sheets = [];
     var imeIzvoz = function (z) { return z.ime + (z.active ? '' : ' (neaktiven)'); };
     // 1) Povzetek — vse zaposlene skupaj
-    var pov = [[{ v: 'Povzetek ur — ' + mesecIme, s: 2 }], [], [B('Zaposleni'), B('Dni'), B('Ure'), B('Ure (decimalno)')]];
+    var pov = [[{ v: 'Povzetek ur · ' + mesecIme, s: 2 }], [], [B('Zaposleni'), B('Dni'), B('Ure'), B('Ure (decimalno)')]];
     var skupSek = 0, skupDni = 0;
     osebe.forEach(function (z) {
       var p = prisPovzetek(z.id, mesecKljuc);
@@ -2438,8 +2578,8 @@
       var rows = [[B('Datum'), B('Prihod'), B('Odhod'), B('Ure'), B('Ure (decimalno)')]];
       var r = prisPari(z.id, mesecKljuc);
       r.pari.forEach(function (p) {
-        var sek = (new Date(p[1].ts) - new Date(p[0].ts)) / 1000;
-        rows.push([p[0].ts.slice(0, 10), uraMin(p[0].ts), uraMin(p[1].ts), trajanjeIzvoz(sek), dec(sek)]);
+        var sek = sekMed(p[0].ts, p[1].ts);
+        rows.push([danLocal(p[0].ts), uraMin(p[0].ts), uraMin(p[1].ts), trajanjeIzvoz(sek), dec(sek)]);
       });
       var pv = prisPovzetek(z.id, mesecKljuc);
       rows.push([]);
@@ -2515,39 +2655,32 @@
   function urListiModal() {
     var zap = (ZAPOSLENI || []).filter(function (z) { return z.active; }).sort(function (a, b) { return (a.ime || '').localeCompare(b.ime || '', 'sl', { sensitivity: 'base' }); });
     var back = document.createElement('div'); back.className = 'sc-modal-back';
-    var checks = zap.map(function (z) { return '<label class="fx-cli"><input type="checkbox" class="fx-org" value="' + escape_(z.id) + '" checked><span>' + escape_(z.ime) + '</span></label>'; }).join('') || '<p class="u-sub">Ni aktivnih zaposlenih.</p>';
+    var checks = zap.map(function (z) { return '<label class="fx-cli"><input type="checkbox" class="fx-org" value="' + escape_(z.id) + '" checked><span>' + escape_(z.ime) + '</span></label>'; }).join('') || '<p class="u-sub">Ni aktivnih zaposlenih</p>';
     back.innerHTML = '<div class="sc-modal sc-modal-wide" role="dialog" aria-modal="true">' +
       '<h4>Listi za vpis ur</h4>' +
-      '<div class="fx-dates"><label>Mesec<input type="month" class="sc-modal-input ur-mesec"></label></div>' +
+      '<div class="fx-dates"><label>Mesec' + mesecPolje('class="sc-modal-input ur-mesec"', (_prisDan || danes10()).slice(0, 7)) + '</label></div>' +
       '<label class="fx-cli fx-all"><input type="checkbox" class="fx-vse" checked><span>Vsi zaposleni</span></label>' +
       '<div class="fx-cli-list">' + checks + '</div>' +
       '<div class="fx-msg msg"></div>' +
       '<div class="sc-modal-acts"><button type="button" class="sc-modal-btn ghost" data-no>Prekliči</button><button type="button" class="sc-modal-btn primary" data-yes>Predogled</button></div>' +
       '</div>';
-    document.body.appendChild(back);
-    var mI = back.querySelector('.ur-mesec'); mI.value = (_prisDan || danes10()).slice(0, 7);
+    var zapri = obrazecOkno(back);
+    var mI = back.querySelector('.ur-mesec');
     var vse = back.querySelector('.fx-vse');
     var izb = function () { return Array.prototype.slice.call(back.querySelectorAll('.fx-org')); };
     vse.addEventListener('change', function () { izb().forEach(function (c) { c.checked = vse.checked; }); });
     back.querySelector('.fx-cli-list').addEventListener('change', function () { vse.checked = izb().every(function (c) { return c.checked; }); vse.indeterminate = !vse.checked && izb().some(function (c) { return c.checked; }); });
-    requestAnimationFrame(function () { back.classList.add('show'); });
-    var done = false;
-    function zapri() { if (done) return; done = true; back.classList.remove('show'); document.removeEventListener('keydown', onKey); setTimeout(function () { if (back.parentNode) back.parentNode.removeChild(back); }, 180); }
-    function onKey(e) { if (e.key === 'Escape') zapri(); }
-    back.querySelector('[data-no]').addEventListener('click', zapri);
-    back.addEventListener('click', function (e) { if (e.target === back) zapri(); });
-    document.addEventListener('keydown', onKey);
     var msg = back.querySelector('.fx-msg');
     back.querySelector('[data-yes]').addEventListener('click', function () {
       var mesec = mI.value;
-      if (!/^\d{4}-\d{2}$/.test(mesec)) { msg.className = 'fx-msg msg bad show'; msg.textContent = 'Izberi mesec.'; return; }
+      if (!/^\d{4}-\d{2}$/.test(mesec)) { msg.className = 'fx-msg msg bad show'; msg.textContent = 'Izberi mesec'; return; }
       var ids = izb().filter(function (c) { return c.checked; }).map(function (c) { return c.value; });
       var osebe = zap.filter(function (z) { return ids.indexOf(z.id) >= 0; });
-      if (!osebe.length) { msg.className = 'fx-msg msg bad show'; msg.textContent = 'Izberi vsaj enega zaposlenega.'; return; }
+      if (!osebe.length) { msg.className = 'fx-msg msg bad show'; msg.textContent = 'Izberi vsaj enega zaposlenega'; return; }
       zapri();
       predogledDokument({
-        naslov: 'Listi za vpis ur — ' + _mesecLabel(mesec),
-        docHtml: dokHtml('Evidenca delovnega časa — ' + _mesecLabel(mesec), osebe.map(function (z) { return urListHtml(z, mesec); })),
+        naslov: 'Listi za vpis ur · ' + _mesecLabel(mesec),
+        docHtml: dokHtml('Evidenca delovnega časa · ' + _mesecLabel(mesec), osebe.map(function (z) { return urListHtml(z, mesec); })),
         pdf: function () { return urPdfPrenesi(osebe, mesec); }
       });
     });
@@ -2566,7 +2699,7 @@
     var sec = document.getElementById('sec-prisotnost');
     if (!sec || sec.classList.contains('hidden')) return;      // ni odprto
     if (document.hidden) return;                                // zavihek v ozadju → ne obremenjuj baze
-    if (_okno || document.querySelector('.sc-modal-back')) return;   // odprto okno ali modal → ne moti
+    if (_okno || document.querySelector('.sc-modal-back,.cs-open')) return;   // odprto okno, modal ali izbirnik → ne moti
     var ae = document.activeElement;                            // uporabnik nekaj tipka → ne moti
     if (ae && sec.contains(ae) && /INPUT|SELECT|TEXTAREA/.test(ae.tagName)) return;
     naloziPrisotnost().then(function () {
@@ -2575,11 +2708,29 @@
       prisRender();
     }).catch(function () {});
   }
+  var PRIS_KOS = [];   // izbrisani v zadnjih 30 dneh
+  async function prisKosNalozi() {
+    if (JE_ZAPOSLENI() || !sme('prisotnost', 'w')) { PRIS_KOS = []; return; }
+    try { var r = await sb.rpc('zaposleni_kos'); if (!r.error) PRIS_KOS = r.data || []; } catch (e) {}
+  }
+  function prisKosOdpri() {
+    var back = document.createElement('div'); back.className = 'sc-modal-back';
+    back.innerHTML = '<div class="sc-modal" role="dialog" aria-modal="true"><h4>Nedavno izbrisani</h4><div class="mk-seznam">' + PRIS_KOS.map(function (k) {
+      return '<div class="mk-vr"><div class="mk-st"><b>' + escape_(k.ime) + '</b><span>Izbrisano ' + escape_(kosDan(k.izbrisan_at)) + '</span></div><div class="mk-akc"><button type="button" class="cgrp-btn ghost" data-obnovi="' + escape_(k.id) + '">Obnovi</button></div></div>';
+    }).join('') + '</div></div>';
+    var zapri = obrazecOkno(back);
+    back.querySelectorAll('[data-obnovi]').forEach(function (b) { b.addEventListener('click', async function () {
+      b.disabled = true; b.classList.add('nalaga');
+      var u = await sb.rpc('zaposleni_obnovi', { p_id: b.dataset.obnovi });
+      if (u.error) { toast(napakaBesedilo(u.error)); b.disabled = false; b.classList.remove('nalaga'); return; }
+      logDodaj('Prisotnost', 'Obnovljeno', 'Zaposleni »' + u.data + '«'); zapri(); await risiPrisotnost(); toast('Zaposleni je obnovljen');
+    }); });
+  }
   async function risiPrisotnost() {
     var box = $('prisList'); if (!box) return;
     pokaziNalaganje(box);
     try {
-      await naloziPrisotnost();
+      await Promise.all([naloziPrisotnost(), prisKosNalozi()]);
       if (!Array.isArray(ZAPOSLENI)) ZAPOSLENI = [];
       if (!Array.isArray(PRISDOG)) PRISDOG = [];
       if (!_prisDan) _prisDan = danes10();
@@ -2590,14 +2741,23 @@
         document.addEventListener('visibilitychange', function () { if (!document.hidden) prisAuto(); });   // ob vrnitvi takoj sveže
       }
     } catch (e) {
-      if (!box.dataset.loaded) box.innerHTML = '<div class="pris-card"><p class="u-sub">Napake pri nalaganju: ' + escape_(e && e.message ? e.message : e) + '</p></div>';
+      if (!box.dataset.loaded) napakaZnova(box, e, function () { box.innerHTML = NALAGANJE; risiPrisotnost(); });
     }
+  }
+  function prisZavihka(gl) {
+    var vr = gl.querySelector('.sk-vrsta'); if (!vr) { vr = document.createElement('div'); vr.className = 'sk-vrsta'; gl.appendChild(vr); }
+    if (vr.dataset.blok === _prisBlok) return;
+    vr.dataset.blok = _prisBlok;
+    vr.innerHTML = '<div class="pris-tabs sk-tabs" role="tablist">' + [['zaposleni', 'Zaposleni'], ['evidenca', 'Evidenca']].map(function (x) {
+      return '<button type="button" role="tab" class="pris-tab' + (x[0] === _prisBlok ? ' on' : '') + '" aria-selected="' + (x[0] === _prisBlok) + '" data-prisblok="' + x[0] + '">' + x[1] + '</button>'; }).join('') + '</div>';
+    vr.querySelectorAll('[data-prisblok]').forEach(function (b) { b.addEventListener('click', function () { if (_prisBlok === b.dataset.prisblok) return; _prisBlok = b.dataset.prisblok; window.scrollTo(0, 0); prisRender(); }); });
   }
   function prisRender() {
     var box = $('prisList'); if (!box) return;
-    var _sy = window.scrollY;
+    var _sy = window.scrollY, gl = document.querySelector('#sec-prisotnost .head');
     // Zaposleni vidi SAMO svoje ure (oseben pregled, brez ostalih).
-    if (JE_ZAPOSLENI()) { prisRenderMoje(box, _sy); return; }
+    if (JE_ZAPOSLENI()) { var _vr = gl.querySelector('.sk-vrsta'); if (_vr) _vr.remove(); prisRenderMoje(box, _sy); return; }
+    prisZavihka(gl);
     var aktivni = (ZAPOSLENI || []).filter(function (z) { return z.active; });
     // ── Blok 1: zaposleni (trenutno stanje + upravljanje) ──
     // Ena kartica namesto »Trenutno prisotni« + »Zaposleni«: vsak zaposleni je okvirček
@@ -2607,46 +2767,45 @@
     var prisotnihN = 0;
     var zapMreza = pogledPref() === 'grid';
     // Barva vsakega zaposlenega: povezan z računom ima barvo osebe iz Uporabnikov (in je nima nihče drug),
-    // ostali dobijo preostale barve po vrstnem redu na zaslonu — sosednji kartici nista nikoli enaki.
+    // ostali dobijo preostale barve po vrstnem redu vpisa v evidenco — barva se ne zamenja, ko se spremeni kdo drug.
     var zapBarve = {}, zasedene = {};
     zapUrejeni.forEach(function (z) { var b = barvaOsebe(z.profile_id, PRIS_UPO); if (b) { zapBarve[z.id] = b; zasedene[b[0]] = 1; } });
     var proste = BARVE_OSEB.filter(function (b) { return !zasedene[b[0]]; });
     if (!proste.length) proste = BARVE_OSEB;
-    zapUrejeni.forEach(function (z, i) { if (!zapBarve[z.id]) zapBarve[z.id] = proste[i % proste.length]; });
-    var mesto = function (z) { var l = z.active && prisZadnji(z.id); return !z.active ? 3 : !l || l.type !== 'in' ? 2 : isoLokalno(new Date(l.ts)) < danesD ? 0 : 1; };   // manjka odhod, prisotni, odsotni, neaktivni
+    zapUrejeni.filter(function (z) { return !zapBarve[z.id]; }).sort(function (a, b) { return a.created_at < b.created_at ? -1 : a.created_at > b.created_at ? 1 : a.id < b.id ? -1 : 1; })
+      .forEach(function (z, i) { zapBarve[z.id] = proste[i % proste.length]; });
+    var mesto = function (z) { var l = z.active && prisZadnji(z.id); return !z.active ? 3 : !l || l.type !== 'in' ? 2 : !izmenaTece(l) ? 0 : 1; };   // manjka odhod, prisotni, odsotni, neaktivni
     var zapKartice = zapUrejeni.map(function (z, i) { return [mesto(z), i, z]; }).sort(function (a, b) { return a[0] - b[0] || a[1] - b[1]; }).map(function (x) {
       var z = x[2];
       var l = prisZadnji(z.id); var notri = !!(z.active && l && l.type === 'in');
-      // prihod s prejšnjega dne brez odhoda: ni »prisoten«, ampak pozabljena odjava (prej »od 06:30«, kot da je tu zdaj)
-      var brezOdhoda = notri && isoLokalno(new Date(l.ts)) < danesD;
+      // prihod, ki ga odhod ne more več zaključiti: ni »prisoten«, ampak pozabljena odjava
+      var brezOdhoda = notri && !izmenaTece(l);
       var odhodTxt = brezOdhoda ? 'ni odhoda · ' + datum(isoLokalno(new Date(l.ts))).replace(/ \d{4}$/, '') + ' ' + uraMin(l.ts) : '';
       if (notri && !brezOdhoda) prisotnihN++;
       var upo = z.profile_id ? PRIS_UPO_MAP[z.profile_id] : null;
       var upoLbl = upo ? (upo.email || upo.full_name || 'povezan') : '';
       var dan = prisPari(z.id, danesD);
-      var danUre = dan.sek ? trajanjeH(dan.sek + (dan.odprt ? Math.max(0, (Date.now() - new Date(dan.odprt.ts)) / 1000) : 0)) : '';   // z izmeno, ki še teče
+      var danUre = dan.sek + dan.tece >= 60 ? trajanjeH(dan.sek + dan.tece) : '';
       var intervali = dan.pari.map(function (p) { return uraMin(p[0].ts) + '–' + uraMin(p[1].ts); });
-      if (dan.odprt) intervali.push('od ' + uraMin(dan.odprt.ts));
-      var znak = !z.active ? 'Neaktiven' : (brezOdhoda ? '<span class="pz-st warn">' + odhodTxt.replace(/^n/, 'N') + '</span>' : notri ? '<span class="pz-st in">Prisoten od ' + uraMin(l.ts) + '</span>' : 'Odsoten');
+      var znak = !z.active ? 'Neaktiven' : (brezOdhoda ? '<span class="pz-st warn">' + odhodTxt.replace(/^n/, 'N') + '</span>' : notri ? '<span class="pz-st in">Na delu od ' + uraMin(l.ts) + '</span>' : 'Ni na delu');
       var pod = upoLbl || (z.ima_kartico ? 'kartica dodeljena' : 'brez kartice');
       var det = '<dl class="pris-zap-dl">' +
           '<dt>Stanje</dt><dd>' + znak + (notri ? ' <button type="button" class="cgrp-btn ghost pris-odjavi" data-odjavi="' + z.id + '">' + (brezOdhoda ? 'Vpiši odhod' : 'Odjavi') + '</button>' : '') + '</dd>' +
           (dan.pari.length ? '<dt>Danes</dt><dd><span>' + escape_(intervali.join(', ')) + (danUre ? ' · <b>' + danUre + '</b>' : '') + '</span></dd>' : '') +
-          '<dt>Uporabnik</dt><dd>' + (upoLbl ? escape_(upoLbl) : '<span class="nic">Ni povezan</span>') + '</dd>' +
+          '<dt>Uporabnik</dt><dd>' + (upoLbl ? escape_(upoLbl) : '<span class="nic">Ni povezan</span>') + ' <button type="button" class="cgrp-btn ghost pris-odjavi" data-uporabnik="' + z.id + '" aria-label="' + (z.profile_id ? 'Spremeni uporabnika' : 'Poveži uporabnika') + '">' + (z.profile_id ? 'Spremeni' : 'Poveži') + '</button></dd>' +
           '<dt>Kartica</dt><dd>' + (z.ima_kartico ? 'Dodeljena' : '<span class="nic">Ni dodeljena</span>') + '</dd>' +
         '</dl>' +
         '<div class="u-acts">' +
           '<button type="button" class="ur-save" data-vnosur="' + z.id + '">Vnesi ure</button>' +
-          '<button type="button" data-uredi="' + z.id + '">Uredi</button>' +
-          '<button type="button" data-uporabnik="' + z.id + '">' + (z.profile_id ? 'Spremeni uporabnika' : 'Poveži uporabnika') + '</button>' +
+          '<button type="button" data-uredi="' + z.id + '">Preimenuj</button>' +
           '<button type="button" data-aktiv="' + z.id + '" data-v="' + (z.active ? '0' : '1') + '">' + (z.active ? 'Deaktiviraj' : 'Aktiviraj') + '</button>' +
           '<button type="button" class="danger" data-izbrisi="' + z.id + '">Izbriši</button>' +
         '</div>';
       // Mreža: naslovnica z imenom (barva osebe), stanje je na njej pod imenom (prisoten močneje, odsoten zbledelo); opravljene ure danes le, če so
       var barva = zapBarve[z.id];
       if (zapMreza) {
-        var stanje = !z.active ? 'Neaktiven' : brezOdhoda ? 'Ni odhoda · ' + odhodTxt.replace(/^ni odhoda · /, '') : notri ? 'Prisoten od ' + uraMin(l.ts) : 'Odsoten';
-        var ureTxt = (danUre && !brezOdhoda && z.active) ? 'danes ' + danUre : '';   // opravljene ure danes: svoja vrstica na naslovnici
+        var stanje = !z.active ? 'Neaktiven' : brezOdhoda ? 'Ni odhoda · ' + odhodTxt.replace(/^ni odhoda · /, '') : notri ? 'Na delu od ' + uraMin(l.ts) : 'Ni na delu';
+        var ureTxt = (danUre && !brezOdhoda && z.active) ? 'Danes ' + danUre : '';   // opravljene ure danes: svoja vrstica na naslovnici
         return '<div class="lcell pz-cell' + (z.active ? '' : ' pris-neakt') + '"><button class="row pz" type="button" data-zid="' + z.id + '" aria-haspopup="dialog" title="' + escape_(pod) + '" style="' + naslovnica(barva, z.id) + '">' +
           '<span><span class="row-name"><span class="row-nm">' + escape_(z.ime) + '</span><span class="pz-cov-st' + (notri ? ' notri' : '') + '">' + escape_(stanje) + '</span>' + (ureTxt ? '<span class="pz-cov-ure">' + escape_(ureTxt) + '</span>' : '') + '</span></span>' +
           '<span class="chev" aria-hidden="true">›</span></button>' +
@@ -2654,16 +2813,16 @@
       }
       // ENA vrstica na zaposlenega: ime · stanje · ure danes (prej tri: ime, kartica, značka —
       // do mesečne evidence je bilo treba dolgo drseti). Kartica in uporabnik sta v oknu.
-      var stKr = !z.active ? '<span class="pz-st off">Neaktiven</span>' : (brezOdhoda ? '<span class="pz-st warn">' + odhodTxt.replace(/^n/, 'N') + '</span>' : notri ? '<span class="pz-st in">Prisoten od ' + uraMin(l.ts) + '</span>' : '<span class="pz-st">Odsoten</span>');
+      var stKr = !z.active ? '<span class="pz-st off">Neaktiven</span>' : (brezOdhoda ? '<span class="pz-st warn">' + odhodTxt.replace(/^n/, 'N') + '</span>' : notri ? '<span class="pz-st in">Na delu od ' + uraMin(l.ts) + '</span>' : '<span class="pz-st">Ni na delu</span>');
       return '<div class="pz-cell' + (z.active ? '' : ' pris-neakt') + '"><button class="row pz" type="button" data-zid="' + z.id + '" aria-haspopup="dialog" title="' + escape_(pod) + '" style="' + naslovnica(barva, z.id) + '">' +
         '<span class="pz-ime"><span class="row-name"><span class="row-nm">' + escape_(z.ime) + '</span></span>' + stKr + '</span>' +
-        '<span class="num pris-zap-ure" title="Danes">' + danUre + '</span><span class="chev" aria-hidden="true">›</span></button>' +
+        '<span class="num pris-zap-ure">' + (danUre && !brezOdhoda ? 'Danes ' + danUre : '') + '</span><span class="chev" aria-hidden="true">›</span></button>' +
         '<div class="arts pris-zap-det">' + det + '</div></div>';
     }).join('');
     var aktivnihN = aktivni.length;
-    var blok1 = '<div class="pris-card pris-zap-card"><div class="pris-h"><h3 class="sec-h">Zaposleni</h3>' +
-      '<span class="pris-count" title="Prisotni / aktivni">' + prisotnihN + ' / ' + aktivnihN + ' prisotnih</span></div>' +
-      (zapKartice ? '<div class="pris-zap ' + (zapMreza ? 'rows pz-mreza' : 'pz-seznam') + '">' + zapKartice + '</div>' : '<div class="empty"><h3>Še ni zaposlenih</h3></div>') + '</div>';
+    var blok1 = '<div class="pris-zap-card">' + (aktivnihN ? '<div class="str-stolpci"><span>' + prisotnihN + ' / ' + aktivnihN + ' na delu</span></div>' : '') +
+      (zapKartice ? '<div class="pris-zap ' + (zapMreza ? 'rows pz-mreza' : 'pz-seznam') + '">' + zapKartice + '</div>' : '<div class="empty"><h3>Še ni zaposlenih</h3></div>') +
+      (PRIS_KOS.length ? '<p class="arh-kos-pov"><button type="button" class="link-btn" data-priskos>Nedavno izbrisani</button></p>' : '') + '</div>';
 
     // ── Blok 2: evidenca (dan/mesec/oseba) ──
     var mesecni = (_prisView === 'mesec' || _prisView === 'oseba');
@@ -2693,16 +2852,16 @@
       }
       telo = '<div class="pris-oseba-sel"><select id="prisOsebaSel" class="sc-modal-input" aria-label="Zaposleni">' + (opts || '') + '</select>' + (oTot ? '<p><b>' + trajanjeH(oTot) + '</b>' + sklonDni(oDni) + '</p>' : '') + '</div>' +
         '<div class="pris-scroll"><table class="pris-tbl pris-tbl-oseba"><thead><tr><th>Dan</th><th>Prihod–odhod</th><th class="d">Ure</th><th></th></tr></thead><tbody>' +
-        (oRows || '<tr><td colspan="4" class="u-sub">Ni zaposlenih.</td></tr>') + '</tbody></table></div>';
+        (oRows || '<tr><td colspan="4" class="u-sub">Ni zaposlenih</td></tr>') + '</tbody></table></div>';
     } else if (_prisView === 'mesec') {
       var mSek = 0, mDni = 0;
       var mVrst = prisOsebeZaEvidenco(kljuc).map(function (z) {
         var pov = prisPovzetek(z.id, kljuc);
-        mSek += pov.sek; mDni += pov.dni; zberi(pov.pari);
-        return '<tr data-oseba="' + z.id + '" tabindex="0"><td>' + escape_(z.ime) + (z.active ? '' : ' <span class="u-sub">(neaktiven)</span>') + '</td><td class="pris-ure">' + (pov.dni || '') + '</td><td class="pris-ure">' + (pov.sek ? trajanjeH(pov.sek) : '') + '</td></tr>';
+        mSek += pov.sekZdaj; mDni += pov.dniZdaj; zberi(pov.pari);
+        return '<tr data-oseba="' + z.id + '" tabindex="0"><td>' + escape_(z.ime) + (z.active ? '' : ' <span class="u-sub">(neaktiven)</span>') + '</td><td class="pris-ure">' + (pov.dniZdaj || '') + '</td><td class="pris-ure">' + (pov.sekZdaj ? trajanjeH(pov.sekZdaj) : '') + '</td></tr>';
       }).join('');
       telo = '<div class="pris-scroll"><table class="pris-tbl pris-tbl-mesec"><thead><tr><th>Zaposleni</th><th class="d">Dni</th><th class="d">Ure</th></tr></thead><tbody>' +
-        (mVrst || '<tr><td colspan="3" class="u-sub">Ni podatkov.</td></tr>') + '</tbody>' +
+        (mVrst || '<tr><td colspan="3" class="u-sub">Ni podatkov</td></tr>') + '</tbody>' +
         (mVrst ? '<tfoot><tr><td>Skupaj</td><td class="pris-ure">' + mDni + '</td><td class="pris-ure">' + (mSek ? trajanjeH(mSek) : '') + '</td></tr></tfoot>' : '') +
         '</table></div>';
     } else {
@@ -2714,17 +2873,15 @@
           '<td class="pris-act"><button type="button" class="cgrp-btn ghost" data-rocni="' + z.id + '" title="Vnesi ure" aria-label="Vnesi ure ' + escape_(z.ime) + '">' + IKO_T_PLUS + '</button></td></tr>';
       }).join('');
       telo = '<div class="pris-scroll"><table class="pris-tbl pris-tbl-dan"><thead><tr><th>Zaposleni</th><th>Prihod–odhod</th><th class="d">Ure</th><th></th></tr></thead><tbody>' +
-        (dVrst || '<tr><td colspan="4" class="u-sub">Ni podatkov.</td></tr>') + '</tbody>' +
+        (dVrst || '<tr><td colspan="4" class="u-sub">Ni podatkov</td></tr>') + '</tbody>' +
         (dVrst ? '<tfoot><tr><td>Skupaj</td><td></td><td class="pris-ure">' + (dSek ? trajanjeH(dSek) : '') + '</td><td></td></tr></tfoot>' : '') +
         '</table></div>';
     }
-    var blok2 = '<div class="pris-card"><div class="pris-h"><h3 class="sec-h">Evidenca</h3>' +
-      '<span class="pris-hbtns"><button type="button" class="cgrp-btn ghost pris-ure-listi" title="Natisni liste za vpis ur">' + IKO_TISK + 'Listi za vpis ur</button>' +
-      '<button type="button" class="cgrp-btn ghost pris-izvoz">Izvozi ' + escape_(_mesecLabel(_prisDan.slice(0, 7))) + '</button></span></div>' +
-      '<div class="pris-barvrsta">' +
+    { var caka = prisCaka(); if (caka) { telo = caka; nepotrjeni = []; } }
+    var blok2 = '<div class="pris-card pris-evid"><div class="pris-barvrsta">' +
         '<div class="pris-datum">' +
           '<button type="button" class="pris-nav" data-nav="-1" aria-label="Prejšnji"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 6l-6 6 6 6"/></svg></button>' +
-          '<input type="' + (mesecni ? 'month' : 'date') + '" id="prisDatum" aria-label="' + (mesecni ? 'Mesec' : 'Datum') + '" value="' + (mesecni ? _prisDan.slice(0, 7) : _prisDan) + '">' +
+          (mesecni ? mesecPolje('id="prisDatum" aria-label="Mesec"', _prisDan.slice(0, 7)) : '<input type="date" id="prisDatum" aria-label="Datum" value="' + _prisDan + '">') +
           '<button type="button" class="pris-nav" data-nav="1" aria-label="Naslednji"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/></svg></button>' +
           ((mesecni ? (_prisDan.slice(0, 7) === danes10().slice(0, 7)) : (_prisDan === danes10())) ? '' : '<button type="button" class="dat-danes" id="prisDanes" title="Nazaj na danes">Danes</button>') +
         '</div>' +
@@ -2732,9 +2889,12 @@
         '<button type="button" class="pris-tab' + (_prisView === 'mesec' ? ' on' : '') + '" data-obd="mesec">Mesec</button>' +
         '<button type="button" class="pris-tab' + (_prisView === 'oseba' ? ' on' : '') + '" data-obd="oseba">Oseba</button></span>' +
       '</div>' +
+      '<span class="pris-hbtns"><button type="button" class="cgrp-btn ghost pris-ure-listi" title="Natisni liste za vpis ur">' + IKO_TISK + 'Listi za vpis ur</button>' +
+      '<button type="button" class="cgrp-btn ghost pris-izvoz">Izvozi ' + escape_(_mesecLabel(_prisDan.slice(0, 7))) + '</button></span>' +
       telo + (nepotrjeni.length && sme('prisotnost', 'w') ? '<div class="pris-noga"><button type="button" class="cgrp-btn pris-potrdi-vse">Potrdi vse</button></div>' : '') + '</div>';
 
-    box.innerHTML = blok1 + blok2;
+    box.innerHTML = _prisBlok === 'evidenca' ? blok2 : blok1;
+    prisCakaVezi(box);
 
     var dat = $('prisDatum'); if (dat) dat.addEventListener('change', function () { var v = this.value || danes10(); if (v.length === 7) v += '-01'; _prisDan = v; prisObdobje(); });
     { var pdn = $('prisDanes'); if (pdn) pdn.addEventListener('click', function () { _prisDan = danes10(); prisObdobje(); }); }
@@ -2742,6 +2902,7 @@
     box.querySelectorAll('[data-nav]').forEach(function (b) { b.addEventListener('click', function () { prisPremakni(parseInt(b.dataset.nav, 10)); }); });
     { var os = $('prisOsebaSel'); if (os) os.addEventListener('change', function () { _prisOseba = this.value; prisRender(); }); }
     box.querySelectorAll('[data-rocniday]').forEach(function (b) { b.addEventListener('click', function () { var p = String(b.dataset.rocniday).split('|'); prisRocni(p[0], p[1]); }); });
+    { var pk = box.querySelector('[data-priskos]'); if (pk) pk.addEventListener('click', prisKosOdpri); }
     { var ib = box.querySelector('.pris-izvoz'); if (ib) ib.addEventListener('click', prisIzvoz); }
     { var ul = box.querySelector('.pris-ure-listi'); if (ul) ul.addEventListener('click', urListiModal); }
     box.querySelectorAll('[data-odjavi]').forEach(function (b) { b.addEventListener('click', function () { prisOdjavi(b.dataset.odjavi); }); });
@@ -2777,11 +2938,12 @@
     { var nz = $('prisNovBtn'); if (nz) nz.classList.add('hidden'); }
     var mk = _prisDan.slice(0, 7), moj = mojZaposleni(), zadnjiM = mk >= danes10().slice(0, 7);
     if (!moj) { box.innerHTML = '<div class="empty"><h3>Račun ni povezan z evidenco ur</h3></div>'; return; }
-    var dnevi = mojiDnevi(moj.id, mk), sek = dnevi.reduce(function (s, d) { return s + d.sek; }, 0);
+    var dnevi = mojiDnevi(moj.id, mk), sek = dnevi.reduce(function (s, d) { return s + d.sek; }, 0), caka = prisCaka();
     var puscica = function (d, ime, pot, off) { return '<button type="button" class="pris-nav" data-mnav="' + d + '" aria-label="' + ime + '"' + (off ? ' disabled' : '') + '><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="' + pot + '"/></svg></button>'; };
     box.innerHTML = '<div class="mu"><div class="pris-datum">' + puscica(-1, 'Prejšnji mesec', 'M15 6l-6 6 6 6') +
-      '<input type="month" id="prisDatumMoj" value="' + mk + '" max="' + danes10().slice(0, 7) + '" aria-label="Mesec">' + puscica(1, 'Naslednji mesec', 'M9 6l6 6-6 6', zadnjiM) + '</div>' +
-      (dnevi.length ? '<p class="mu-skupaj"><b>' + trajanjeH(sek) + '</b><span>' + sklonDni(dnevi.length) + '</span></p>' + mojiDneviHtml(dnevi) : '<div class="empty"><h3>V tem mesecu ni vpisov</h3></div>') + '</div>';
+      mesecPolje('id="prisDatumMoj" aria-label="Mesec"', mk, danes10().slice(0, 7)) + puscica(1, 'Naslednji mesec', 'M9 6l6 6-6 6', zadnjiM) + '</div>' +
+      (caka ? caka : dnevi.length ? '<p class="mu-skupaj"><b>' + trajanjeH(sek) + '</b><span>' + sklonDni(dneviZUrami(dnevi)) + '</span></p>' + mojiDneviHtml(dnevi) : '<div class="empty"><h3>V tem mesecu ni vpisov</h3></div>') + '</div>';
+    prisCakaVezi(box);
     function skoci(delta) { var d = new Date(mk + '-01T00:00:00'); d.setMonth(d.getMonth() + delta); _prisDan = isoLokalno(d); prisObdobje(); }   // lokalni datum (toISOString je v UTC: 1. 11. → 31. 10.); prisObdobje naloži tudi starejše mesece
     $('prisDatumMoj').addEventListener('change', function () { if (this.value) { _prisDan = this.value + '-01'; prisObdobje(); } });
     box.querySelectorAll('[data-mnav]').forEach(function (b) { b.addEventListener('click', function () { skoci(parseInt(b.dataset.mnav, 10)); }); });
@@ -2794,7 +2956,7 @@
     var org = prisOrg(); if (!org) { toast('Ni organizacije za zaposlenega.'); return; }
     var ins = await sb.from('employees').insert({ org_id: org, ime: ime, active: true }).select('id').maybeSingle();
     if (ins.error) { toast(napakaBesedilo(ins.error)); return; }
-    toast('Zaposleni dodan.'); await risiPrisotnost();
+    toast('Zaposleni je dodan'); await risiPrisotnost();
   }
   { const _nz = $('prisNovBtn'); if (_nz) _nz.addEventListener('click', prisDodajZap); }
   async function prisAktiv(empId, on) {
@@ -2809,41 +2971,47 @@
     novo = novo.trim(); if (!novo) { toast('Ime ne sme biti prazno.'); return; }
     var up = await sb.from('employees').update({ ime: novo }).eq('id', empId);
     if (up.error) { toast(napakaBesedilo(up.error)); return; }
-    toast('Ime posodobljeno.'); await risiPrisotnost();
+    toast('Ime je shranjeno'); await risiPrisotnost();
   }
   // Poveži zaposlenega (evidenca ur) z uporabnikom portala (e-pošta + geslo).
   function prisPoveziUporabnika(empId) {
     var z = (ZAPOSLENI || []).find(function (x) { return x.id === empId; }); if (!z) return;
     if (!PRIS_UPO || !PRIS_UPO.length) { toast('Ni uporabnikov portala za povezavo.'); return; }
-    var opts = '<option value="">— brez povezave —</option>' + PRIS_UPO.map(function (u) {
+    var opts = '<option value="">Brez povezave</option>' + PRIS_UPO.map(function (u) {
       var lbl = (u.full_name ? u.full_name + ' · ' : '') + (u.email || u.id);
       return '<option value="' + u.id + '"' + (z.profile_id === u.id ? ' selected' : '') + '>' + escape_(lbl) + '</option>';
     }).join('');
     var back = document.createElement('div'); back.className = 'sc-modal-back';
-    back.innerHTML = '<div class="sc-modal" role="dialog" aria-modal="true"><h4>Poveži z uporabnikom — ' + escape_(z.ime) + '</h4>' +
-      '<label class="pris-lab">Uporabnik</label><select class="pu-sel sc-modal-input">' + opts + '</select>' +
+    back.innerHTML = '<div class="sc-modal" role="dialog" aria-modal="true"><h4>Poveži z uporabnikom</h4><p class="obr-pod">' + escape_(z.ime) + '</p>' +
+      '<label class="ur-f"><span>Uporabnik</span><select class="pu-sel">' + opts + '</select></label><p class="ur-msg" data-msg></p>' +
       '<div class="sc-modal-acts"><button type="button" class="sc-modal-btn ghost" data-no>Prekliči</button><button type="button" class="sc-modal-btn primary" data-yes>Shrani</button></div></div>';
-    document.body.appendChild(back);
-    requestAnimationFrame(function () { back.classList.add('show'); });
-    function zapri() { back.classList.remove('show'); setTimeout(function () { if (back.parentNode) back.parentNode.removeChild(back); }, 180); }
-    back.querySelector('[data-no]').addEventListener('click', zapri);
-    back.addEventListener('click', function (e) { if (e.target === back) zapri(); });
+    var zapri = obrazecOkno(back), msg = back.querySelector('[data-msg]');
+    back._koncaj = modalVaruj(back, zapri);
     back.querySelector('[data-yes]').addEventListener('click', async function () {
-      var val = back.querySelector('.pu-sel').value || null;
-      if (val) { var ze = (ZAPOSLENI || []).find(function (x) { return x.profile_id === val && x.id !== empId; }); if (ze) { toast('Ta uporabnik je že povezan z: ' + ze.ime); return; } }
+      var btn = this, val = back.querySelector('.pu-sel').value || null;
+      if (val) { var ze = (ZAPOSLENI || []).find(function (x) { return x.profile_id === val && x.id !== empId; }); if (ze) { napakaObr(msg, 'Ta uporabnik je že povezan z zaposlenim ' + ze.ime + '.', back.querySelector('.pu-sel')); return; } }
+      btn.disabled = true;
       var up = await sb.from('employees').update({ profile_id: val }).eq('id', empId);
-      if (up.error) { toast(napakaBesedilo(up.error)); return; }
+      btn.disabled = false;
+      if (up.error) { napakaObr(msg, napakaBesedilo(up.error)); return; }
       logDodaj('Prisotnost', 'Urejeno', 'Zaposleni »' + z.ime + '« ' + (val ? 'povezan z uporabnikom ' + ((PRIS_UPO_MAP[val] && PRIS_UPO_MAP[val].email) || '') : 'odvezan od uporabnika'));
-      toast(val ? 'Uporabnik povezan.' : 'Povezava odstranjena.'); zapri(); await risiPrisotnost();
+      toast(val ? 'Uporabnik je povezan' : 'Povezava je odstranjena'); zapri(); await risiPrisotnost();
     });
   }
   async function prisIzbrisi(empId) {
     var z = (ZAPOSLENI || []).find(function (x) { return x.id === empId; }); if (!z) return;
-    var ok = await potrdiModal({ naslov: 'Izbriši zaposlenega?', sporocilo: z.ime + '\n\nIzbrišejo se tudi vsi vpisi ur. Tega ni mogoče razveljaviti.', potrdi: 'Izbriši', nevarno: true });
+    var ok = await potrdiModal({ naslov: 'Izbriši zaposlenega?', sporocilo: z.ime + ' · z vsemi urami', potrdi: 'Izbriši', nevarno: true });
     if (!ok) return;
-    var del = await sb.from('employees').delete().eq('id', empId);
+    var del = await sb.rpc('zaposleni_izbrisi', { p_id: empId });
     if (del.error) { toast(napakaBesedilo(del.error)); return; }
-    toast('Zaposleni izbrisan.'); await risiPrisotnost();
+    logDodaj('Prisotnost', 'Izbrisano', 'Zaposleni »' + z.ime + '«');
+    if (_okno) oknoZapri();
+    await risiPrisotnost();
+    toast('Zaposleni je izbrisan', { besedilo: 'Razveljavi', ob: async function () {
+      var u = await sb.rpc('zaposleni_obnovi', { p_id: empId });
+      if (u.error) { toast(napakaBesedilo(u.error)); return; }
+      logDodaj('Prisotnost', 'Obnovljeno', 'Zaposleni »' + z.ime + '«'); await risiPrisotnost();
+    } });
   }
   // Kartice zaposlenim dodaja le skrbnik na C72 (aplikacija RFID → Kartica zaposlenega); portal pokaže, ali jo ima.
   // Potrdi/prekliči uro (par prihod–odhod). Označi obe (prihod + odhod).
@@ -2984,65 +3152,64 @@
   function vuPlusMin(hm, min) { var p = String(hm).split(':'), t = Math.min(23 * 60 + 59, Math.max(0, (+p[0]) * 60 + (+p[1]) + min)); return dvo(Math.floor(t / 60)) + ':' + dvo(t % 60); }
   function vuDanPlus(dan, n) { var d = new Date(dan + 'T12:00:00'); d.setDate(d.getDate() + n); return danLocal(d); }
   function vuDanNaziv(dan) {
-    var d = new Date(dan + 'T12:00:00');
-    var s = d.toLocaleDateString('sl-SI', { weekday: 'long', day: 'numeric', month: 'numeric', year: 'numeric' });
+    var d = new Date(dan + 'T12:00:00'), leto = d.getFullYear() !== new Date().getFullYear();
+    var s = d.toLocaleDateString('sl-SI', leto ? { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' } : { weekday: 'long', day: 'numeric', month: 'long' });
     return s.charAt(0).toUpperCase() + s.slice(1);
   }
-  // Izmene enega dne (lokalni dan), po istih pravilih kot prisPari: odvečen prihod med odprto
-  // izmeno in osamljen odhod se ne prikažeta (in ostaneta nedotaknjena).
-  function vuPari(evs) {
-    var pari = [], odprt = null;
-    evs.slice().sort(function (a, b) { return a.ts < b.ts ? -1 : 1; }).forEach(function (d) {
-      if (d.type === 'in') { if (!odprt) odprt = d; }
-      else if (d.type === 'out' && odprt) { pari.push({ in: odprt, out: d }); odprt = null; }
-    });
-    if (odprt) pari.push({ in: odprt, out: null });
-    return pari;
-  }
-  // Izmene enega dne iz baze (neodvisno od naloženega obdobja v PRISDOG).
-  async function vuNaloziPari(empId, dan) {
-    var od = new Date(dan + 'T00:00:00').toISOString(), doo = new Date(vuDanPlus(dan, 1) + 'T00:00:00').toISOString();
-    var r = await sb.from('att_events').select('id,employee_id,terminal_id,ts,type,source,potrjeno').eq('employee_id', empId).gte('ts', od).lt('ts', doo).order('ts', { ascending: true });
+  // En dan iz baze (neodvisno od obdobja v PRISDOG): izmene, ki so se začele ta dan (konec je lahko po polnoči), vpisi dneva
+  // brez para in sosednji izmeni, s katerima se vpis ne sme prekrivati.
+  async function vuNalozi(empId, dan) {
+    var od = new Date(vuDanPlus(dan, -1) + 'T00:00:00').toISOString(), doo = new Date(vuDanPlus(dan, 2) + 'T00:00:00').toISOString();
+    var r = await sb.from('att_events').select('id,org_id,employee_id,terminal_id,ts,type,source,potrjeno').eq('employee_id', empId).gte('ts', od).lt('ts', doo).order('ts', { ascending: true });
     if (r.error) throw r.error;
-    return vuPari(r.data || []);
+    var vse = izmene(r.data || []), vPari = {};
+    vse.forEach(function (x) { vPari[x.in.id] = 1; if (x.out) vPari[x.out.id] = 1; });
+    return {
+      pari: vse.filter(function (x) { return x.dan === dan; }),
+      odvec: (r.data || []).filter(function (d) { return !vPari[d.id] && danLocal(d.ts) === dan; }),
+      prej: vse.filter(function (x) { return x.dan < dan; }).pop() || null,
+      potem: vse.filter(function (x) { return x.dan > dan; })[0] || null
+    };
   }
   var _vuOdpiram = false;
   async function prisVnosUr(empId, danArg, opt) {
     opt = opt || {};
     var z = (ZAPOSLENI || []).find(function (x) { return x.id === empId; }); if (!z) return;
     var dan = (danArg && danArg.length === 10) ? danArg : ((_prisMesec || !_prisDan || _prisDan.length !== 10) ? danes10() : _prisDan);
+    if (dan > danes10()) dan = danes10();
     // Najprej podatki, nato okno — odpre se takoj v končni velikosti (prej je raslo po nalaganju).
     if (_vuOdpiram) return;
     _vuOdpiram = true;
-    var pari;
-    try { pari = await vuNaloziPari(z.id, dan); }
-    catch (e) { toast('Ur ni bilo mogoče naložiti: ' + ((e && e.message) || e)); return; }
+    var D;
+    try { D = await vuNalozi(z.id, dan); }
+    catch (e) { toast('Ur ni bilo mogoče naložiti. ' + napakaBesedilo(e)); return; }
     finally { _vuOdpiram = false; }
-    var dotaknjeno = false, shranjeno = false, zaseden = false;
+    var dotaknjeno = false, zaseden = false;
     var back = document.createElement('div'); back.className = 'sc-modal-back';
-    back.innerHTML = '<div class="sc-modal vu-modal" role="dialog" aria-modal="true" aria-label="Vnos ur">' +
-      '<h4>Vnos ur — ' + escape_(z.ime) + '</h4>' +
+    back.innerHTML = '<div class="sc-modal vu-modal" role="dialog" aria-modal="true"><h4>Vnos ur</h4><p class="obr-pod">' + escape_(z.ime) + '</p>' +
       '<div class="vu-dan"><button type="button" class="pris-nav" data-dan="-1" aria-label="Prejšnji dan"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 6l-6 6 6 6"/></svg></button>' +
       '<label class="vu-dan-l"><span class="vu-dan-t"></span><input type="date" class="vu-dan-in" aria-label="Datum"></label>' +
       '<button type="button" class="pris-nav" data-dan="1" aria-label="Naslednji dan"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/></svg></button></div>' +
       '<div class="vu-vrste"></div>' +
       '<button type="button" class="pris-int-add vu-dodaj">' + IKO_T_PLUS + 'Dodaj izmeno</button>' +
       '<div class="fx-msg msg" role="alert"></div>' +
-      '<div class="sc-modal-acts"><div class="vu-skupaj"></div><button type="button" class="sc-modal-btn ghost" data-no>Zapri</button><button type="button" class="sc-modal-btn primary" data-yes>Shrani</button></div></div>';
-    document.body.appendChild(back);
-    requestAnimationFrame(function () { back.classList.add('show'); });   // vrstice se izrišejo še v tem koraku (risiVrste spodaj)
+      '<div class="sc-modal-acts"><div class="vu-skupaj"></div><button type="button" class="sc-modal-btn ghost" data-no>Prekliči</button><button type="button" class="sc-modal-btn primary" data-yes>Shrani</button></div></div>';
+    var zapri = obrazecOkno(back);
     var q = function (s) { return back.querySelector(s); };
     var lst = q('.vu-vrste'), msg = q('.fx-msg'), dIn = q('.vu-dan-in');
-    function sporoci(t) { msg.className = 'fx-msg msg' + (t ? ' bad show' : ''); msg.textContent = t || ''; }
+    function sporoci(t) { msg.className = 'fx-msg msg' + (t ? ' bad show' : ''); msg.textContent = brezPike(t); }
+    function minut(hm) { var p = String(hm).split(':'); return (+p[0]) * 60 + (+p[1]); }
+    function cas(hm, naslednji) { return new Date((naslednji ? vuDanPlus(dan, 1) : dan) + 'T' + hm + ':00'); }
+    function tece(r) { return cas(r._in) <= Date.now() && izmenaMogoca(cas(r._in), Date.now()); }   // izmena brez odhoda, ki še traja (tudi čez polnoč)
     // Izmena: prihod in odhod kot kolesi (budilka). Odprta izmena (brez odhoda) ima namesto koles eno polje »Vpiši odhod«
-    // (danes: trenutni čas, sicer prihod + 8 h — kolo se pokaže in se da popraviti); nad njim »v teku« / »ni odhoda«.
-    // Prej sta bila v polju stisnjena »Zdaj« in »Vpiši« — na telefonu nejasno.
+    // (ta čas: trenutni čas, sicer prihod + 8 h — kolo se pokaže in se da popraviti); nad njim »v teku« / »ni odhoda«.
+    // Odhod pred prihodom je naslednji dan (izmena čez polnoč): oznaka nad kolesom to pove.
     function izmena(i, inv, outv) {
       var r = document.createElement('div'); r.className = 'vu-izm'; r.dataset.i = i; r._in = inv; r._out = outv || '';
       r.innerHTML = '<div class="vu-sk" data-k="in"><span class="vu-sk-t">Prihod</span><div class="vu-cas"></div></div>' +
-        '<div class="vu-sk" data-k="out"><span class="vu-sk-t">Odhod<span class="vu-teku"></span><button type="button" class="vu-odhod-x">Še dela</button></span><div class="vu-cas"></div>' +
+        '<div class="vu-sk" data-k="out"><span class="vu-sk-t"><span class="vu-odhod-t">Odhod</span><span class="vu-teku"></span><button type="button" class="vu-odhod-x">Še dela</button></span><div class="vu-cas"></div>' +
           '<div class="vu-brez"><button type="button" class="vu-odhod-dodaj">Vpiši odhod</button></div></div>' +
-        '<button type="button" class="pris-int-del vu-x" aria-label="Odstrani izmeno" title="Odstrani izmeno">' + IKO_ZAPRI + '</button>';
+        '<button type="button" class="pris-int-del vu-x" aria-label="Odstrani izmeno" title="Odstrani izmeno">' + IKO_KOS + '</button>';
       vuUra(r.querySelector('[data-k="in"] .vu-cas'), inv, function (v) { r._in = v; dotakni(); });
       r._postaviOdhod = function () {
         var sk = r.querySelector('[data-k="out"]'), box = sk.querySelector('.vu-cas');
@@ -3055,124 +3222,130 @@
     }
     function vrste() { return [].slice.call(lst.querySelectorAll('.vu-izm')); }
     function dotakni() { dotaknjeno = true; sporoci(''); osveziStanje(); }
-    function privzeta() {   // nova izmena: za zadnjo izmeno dneva, sicer 07:00–15:00
-      var zad = vrste().map(function (r) { return r._out || r._in; }).filter(Boolean).sort().pop();
+    function privzeta() {   // nova izmena: za zadnjo izmeno dneva, sicer 07:00–15:00 (danes: dokler traja, brez odhoda)
+      var vs = vrste(), zad = vs.map(function (r) { return r._out || r._in; }).filter(Boolean).sort().pop();
+      if (!vs.length && dan === danes10()) { var zdaj = hmLocal(new Date()); if (zdaj < '15:00') return { in: zdaj < '07:00' ? zdaj : '07:00', out: '' }; }
       var od = zad || '07:00'; return { in: od, out: vuPlusMin(od, 8 * 60) };
     }
     function osveziStanje() {
-      var danes = dan === danes10(), sek = 0, vs = vrste();
+      var sek = 0, vs = vrste();
       vs.forEach(function (r, ix) {
-        r.querySelector('.vu-teku').textContent = danes ? 'v teku' : 'ni odhoda';
-        r.querySelector('.vu-odhod-x').hidden = !(danes && r._out && ix === vs.length - 1);   // odprta je lahko le zadnja izmena
-        if (r._in && r._out && r._out > r._in) sek += (new Date('2000-01-01T' + r._out) - new Date('2000-01-01T' + r._in)) / 1000;
+        var t = tece(r), a = minut(r._in), b = r._out ? minut(r._out) : null;
+        r.querySelector('.vu-teku').textContent = t ? 'v teku' : 'ni odhoda';
+        r.querySelector('.vu-odhod-t').textContent = b !== null && b < a ? 'Odhod · naslednji dan' : 'Odhod';
+        r.querySelector('.vu-odhod-x').hidden = !(t && r._out && ix === vs.length - 1);   // odprta je lahko le zadnja izmena
+        if (b !== null && b !== a) sek += ((b - a + 1440) % 1440) * 60;
       });
       q('.vu-skupaj').textContent = sek ? 'Skupaj ' + trajanjeH(sek) : '';
+      back.querySelector('[data-dan="1"]').disabled = dan >= danes10();
     }
     function risiVrste(fokus) {
       lst.innerHTML = '';
-      pari.forEach(function (p, i) { lst.appendChild(izmena(i, hmLocal(p.in.ts), p.out ? hmLocal(p.out.ts) : '')); });
-      if (!pari.length) { var pv = privzeta(); lst.appendChild(izmena('n0', pv.in, pv.out)); }   // privzeto ena izmena
-      q('.vu-dan-t').textContent = vuDanNaziv(dan); dIn.value = dan;
+      D.pari.forEach(function (p, i) { lst.appendChild(izmena(i, hmLocal(p.in.ts), p.out ? hmLocal(p.out.ts) : '')); });
+      if (!D.pari.length) { var pv = privzeta(); lst.appendChild(izmena('n0', pv.in, pv.out)); }   // privzeto ena izmena
+      q('.vu-dan-t').textContent = vuDanNaziv(dan); dIn.max = danes10(); dIn.value = dan;
       dotaknjeno = false; sporoci(''); osveziStanje();
       var el = null;
-      if (fokus && fokus.id) { var ix = pari.findIndex(function (p) { return p.in.id === fokus.id || (p.out && p.out.id === fokus.id); }); if (ix >= 0) el = lst.querySelector('[data-i="' + ix + '"]'); }
+      if (fokus && fokus.id) { var ix = D.pari.findIndex(function (p) { return p.in.id === fokus.id || (p.out && p.out.id === fokus.id); }); if (ix >= 0) el = lst.querySelector('[data-i="' + ix + '"]'); }
       if (fokus && fokus.odhod) {   // »Odjavi«: odprta izmena dobi odhod = zdaj, ostane le še Shrani
-        var od = pari.findIndex(function (p) { return !p.out; });
-        if (od >= 0 && dan === danes10()) { el = lst.querySelector('[data-i="' + od + '"]'); el._out = hmLocal(new Date()); el._postaviOdhod(); dotakni(); }
+        var od = D.pari.findIndex(function (p) { return !p.out && izmenaTece(p.in); });
+        if (od >= 0) { el = lst.querySelector('[data-i="' + od + '"]'); el._out = hmLocal(new Date()); el._postaviOdhod(); dotakni(); }
       }
       if (el) { el.classList.add('vu-poudari'); setTimeout(function () { try { el.scrollIntoView({ block: 'nearest' }); } catch (e) {} }, 60); }
     }
     // Menjava dneva: stare vrstice ostanejo (zbledele), dokler ne pridejo nove — brez praznega »Nalagam …«.
-    async function naloziDan(fokus) {
+    async function naloziDan(novDan) {
       zaseden = true; lst.classList.add('vu-nalaga');
-      try { pari = await vuNaloziPari(z.id, dan); }
-      catch (e) { sporoci('Nalaganje ni uspelo. ' + napakaBesedilo(e)); return; }
+      try { D = await vuNalozi(z.id, novDan); dan = novDan; }
+      catch (e) { dIn.value = dan; sporoci('Dneva ni bilo mogoče naložiti. ' + napakaBesedilo(e)); return; }
       finally { zaseden = false; lst.classList.remove('vu-nalaga'); }
-      risiVrste(fokus);
+      risiVrste();
     }
-    // Shrani izbrani dan: posodobi spremenjene, dodaj nove, izbriši odstranjene izmene.
+    // Shrani izbrani dan natanko tak, kot je v oknu (ure_shrani: vse ali nič). Vrne false ob napaki, sicer izbrisane izmene.
     async function shrani() {
-      var izm = [];
-      var rv = vrste();
+      var rv = vrste(), napacna = function (r, t) { r.classList.add('napaka'); sporoci(t); return false; };
       rv.forEach(function (r) { r.classList.remove('napaka'); });
-      for (var i = 0; i < rv.length; i++) {
-        var r = rv[i], a = r._in, b = r._out;
-        if (b && b <= a) { sporoci('Odhod mora biti za prihodom (' + a + '–' + b + ').'); r.classList.add('napaka'); return false; }
-        izm.push({ i: r.dataset.i, in: a, out: b });
-      }
-      izm.sort(function (x, y) { return x.in < y.in ? -1 : 1; });
+      var izm = rv.map(function (r) { var a = minut(r._in), b = r._out ? minut(r._out) : null; if (b !== null && b < a) b += 1440; return { r: r, i: r.dataset.i, in: r._in, out: r._out, a: a, b: b }; })
+        .sort(function (x, y) { return x.a - y.a; });
       for (var k = 0; k < izm.length; k++) {
-        if (!izm[k].out && k < izm.length - 1) { sporoci('Brez odhoda je lahko le zadnja izmena dneva.'); return false; }
-        if (k && izm[k].in < izm[k - 1].out) { sporoci('Izmeni ' + izm[k - 1].in + '–' + izm[k - 1].out + ' in ' + izm[k].in + '–' + (izm[k].out || '…') + ' se prekrivata.'); return false; }
+        var x = izm[k], prej = izm[k - 1];
+        if (x.b === x.a) return napacna(x.r, 'Prihod in odhod sta ob istem času.');
+        if (x.b !== null && x.b - x.a > PRIS_NAJ_SEK / 60) return napacna(x.r, 'Izmena je lahko dolga največ 16 ur.');
+        if (x.b === null && k < izm.length - 1) return napacna(x.r, 'Brez odhoda je lahko le zadnja izmena dneva.');
+        if (prej && x.a < prej.b) return napacna(x.r, 'Izmeni ' + prej.in + '–' + prej.out + ' in ' + x.in + '–' + (x.out || '…') + ' se prekrivata.');
       }
-      var ts = function (hm) { return new Date(dan + 'T' + hm + ':00').toISOString(); };
-      var ops = [], vstavi = [], ohranjeni = {};
+      var prva = izm[0], zadnja = izm[izm.length - 1];
+      if (prva && D.prej) {
+        var pk = D.prej.out && danLocal(D.prej.out.ts) === dan ? hmLocal(D.prej.out.ts) : '';
+        if (pk && prva.a < minut(pk)) return napacna(prva.r, 'Prejšnja izmena se je končala ta dan ob ' + pk + '.');
+        if (!D.prej.out && izmenaMogoca(D.prej.in.ts, cas(prva.in))) return napacna(prva.r, 'Izmena od prejšnjega dne ob ' + hmLocal(D.prej.in.ts) + ' še nima odhoda.');
+      }
+      if (zadnja && zadnja.b > 1440 && D.potem && D.potem.dan === vuDanPlus(dan, 1) && zadnja.b - 1440 > minut(hmLocal(D.potem.in.ts))) return napacna(zadnja.r, 'Naslednji dan se je izmena začela že ob ' + hmLocal(D.potem.in.ts) + '.');
+      var popravi = [], vstavi = [], brisi = [], izbrisane = [], ohranjeni = {};
+      var nov = function (tip, hm, nasl) { return { org_id: z.org_id, employee_id: z.id, type: tip, ts: cas(hm, nasl).toISOString() }; };
       izm.forEach(function (x) {
-        var p = (x.i !== 'n' && pari[+x.i]) ? pari[+x.i] : null;
-        if (!p) {
-          vstavi.push({ org_id: z.org_id, employee_id: z.id, type: 'in', source: 'manual', ts: ts(x.in) });
-          if (x.out) vstavi.push({ org_id: z.org_id, employee_id: z.id, type: 'out', source: 'manual', ts: ts(x.out) });
-          return;
-        }
+        var p = D.pari[+x.i], nasl = x.b !== null && x.b >= 1440;
+        if (!p) { vstavi.push(nov('in', x.in)); if (x.out) vstavi.push(nov('out', x.out, nasl)); return; }
         ohranjeni[x.i] = true;
-        if (hmLocal(p.in.ts) !== x.in) ops.push(sb.from('att_events').update({ ts: ts(x.in) }).eq('id', p.in.id));
-        if (p.out && !x.out) ops.push(sb.from('att_events').delete().eq('id', p.out.id));
-        else if (p.out && hmLocal(p.out.ts) !== x.out) ops.push(sb.from('att_events').update({ ts: ts(x.out) }).eq('id', p.out.id));
-        else if (!p.out && x.out) vstavi.push({ org_id: z.org_id, employee_id: z.id, type: 'out', source: 'manual', ts: ts(x.out) });
+        if (hmLocal(p.in.ts) !== x.in) popravi.push({ id: p.in.id, ts: cas(x.in).toISOString(), prej: p.in.ts });
+        if (p.out && !x.out) brisi.push(p.out.id);
+        else if (p.out && (hmLocal(p.out.ts) !== x.out || (danLocal(p.out.ts) !== dan) !== nasl)) popravi.push({ id: p.out.id, ts: cas(x.out, nasl).toISOString(), prej: p.out.ts });
+        else if (!p.out && x.out) vstavi.push(nov('out', x.out, nasl));
       });
-      var brisi = [];
-      pari.forEach(function (p, i) { if (!ohranjeni[i]) { brisi.push(p.in.id); if (p.out) brisi.push(p.out.id); } });
-      if (brisi.length) ops.push(sb.from('att_events').delete().in('id', brisi));
-      if (vstavi.length) ops.push(sb.from('att_events').insert(vstavi));
-      if (!ops.length) return true;   // nič spremenjenega
-      var gumb = q('[data-yes]'); gumb.disabled = true;
-      var res = await Promise.all(ops);
-      gumb.disabled = false;
-      var nap = res.filter(function (x) { return x && x.error; })[0];
-      if (nap) { sporoci(napakaBesedilo(nap.error)); await naloziDan(); return false; }
-      shranjeno = true;
-      try { logDodaj('Prisotnost', 'Vnos ur', z.ime + ' · ' + dan + ' · ' + (izm.map(function (x) { return x.in + '–' + (x.out || '…'); }).join(', ') || 'brez izmen')); } catch (e) {}
+      D.pari.forEach(function (p, i) { if (!ohranjeni[i]) { izbrisane.push(p.in); if (p.out) izbrisane.push(p.out); } });
+      if (!popravi.length && !vstavi.length && !brisi.length && !izbrisane.length) { izbrisane.nic = true; return izbrisane; }   // nič spremenjenega
+      // vpisi dneva brez para (npr. dvojni prihod) gredo ven: sicer bi se ob naslednjem branju sparili z novimi
+      brisi = brisi.concat(izbrisane.concat(D.odvec).map(function (d) { return d.id; }));
+      var gumbi = back.querySelectorAll('.sc-modal-acts button, .vu-dan button'); gumbi.forEach(function (b) { b.disabled = true; }); zaseden = true;
+      var res = await sb.rpc('ure_shrani', { p_brisi: brisi, p_popravi: popravi, p_vstavi: vstavi });
+      gumbi.forEach(function (b) { b.disabled = false; }); zaseden = false; osveziStanje();
+      if (res.error) { sporoci(res.error.hint === 'spremenjen' ? 'Ure tega dne so se medtem spremenile. Zapri okno in ga odpri znova.' : napakaKratko(res.error)); return false; }
+      dotaknjeno = false;
+      logDodaj('Prisotnost', 'Vnos ur', z.ime + ' · ' + datum(dan) + ' · ' + (izm.map(function (x) { return x.in + '–' + (x.out || '…'); }).join(', ') || 'brez izmen'));
       try { await naloziPrisDog(); prisRender(); } catch (e) {}
-      return true;
+      return izbrisane;
+    }
+    // »Ure so shranjene«; ob odstranjeni izmeni z Razveljavi
+    function povej(izbrisane, besedilo) {
+      if (izbrisane.nic) return;   // nič se ni spremenilo: brez »Shranjeno«
+      if (!izbrisane.length) { toast(besedilo); return; }
+      toast('Izmena je odstranjena · ' + z.ime, { besedilo: 'Razveljavi', ob: async function () {
+        var u = await sb.rpc('ure_shrani', { p_brisi: [], p_popravi: [], p_vstavi: izbrisane });
+        if (u.error) { toast(napakaBesedilo(u.error)); return; }
+        try { await naloziPrisDog(); } catch (e) {}
+        prisRender();
+      } });
     }
     async function pojdiNa(novDan) {
-      if (zaseden || !novDan) return;
-      if (dotaknjeno) { if (!(await shrani())) return; toast('Shranjeno · ' + vuDanNaziv(dan)); }
-      dan = novDan; naloziDan();
+      if (zaseden || !novDan || novDan > danes10()) return;
+      if (dotaknjeno) { var iz = await shrani(); if (!iz) { dIn.value = dan; return; } povej(iz, 'Shranjeno · ' + vuDanNaziv(dan)); }
+      naloziDan(novDan);
     }
-    function zapri() {
-      back.classList.remove('show'); document.removeEventListener('keydown', onKey);
-      setTimeout(function () { if (back.parentNode) back.parentNode.removeChild(back); }, 180);
-    }
-    var vprasa = false;
-    async function koncaj() {
-      if (vprasa) return;
-      if (dotaknjeno) { vprasa = true; var ok = await potrdiModal({ naslov: 'Zavrzi spremembe?', potrdi: 'Zavrzi', preklici: 'Nazaj', nevarno: true }); vprasa = false; if (!ok) return; }
+    back._neshranjeno = function () { return dotaknjeno; };
+    back._koncaj = async function () {
+      if (zaseden || back._vprasa) return;
+      if (dotaknjeno) { back._vprasa = true; var ok = await potrdiModal({ naslov: 'Zavrzi spremembe?', potrdi: 'Zavrzi', preklici: 'Nazaj', nevarno: true }); back._vprasa = false; if (!ok) return; }
       zapri();
-    }
-    function onKey(e) { if (e.key === 'Escape' && document.querySelectorAll('.sc-modal-back.show').length < 2) koncaj(); }
-    document.addEventListener('keydown', onKey);
-    q('[data-no]').addEventListener('click', koncaj);
-    back.addEventListener('click', function (e) { if (e.target === back) koncaj(); });
+    };
     back.querySelectorAll('[data-dan]').forEach(function (b) {
       b.addEventListener('click', function () {
-        var d = parseInt(b.dataset.dan, 10), n = vuDanPlus(dan, d);
-        if (new Date(n + 'T12:00:00').getDay() === 0) n = vuDanPlus(n, d);   // nedelja se preskoči (kot na listu za ure)
+        var d = parseInt(b.dataset.dan, 10), n = vuDanPlus(dan, d), m = vuDanPlus(n, d);
+        if (new Date(n + 'T12:00:00').getDay() === 0 && m <= danes10()) n = m;   // nedelja se preskoči (kot na listu za ure)
         pojdiNa(n);
       });
     });
-    dIn.addEventListener('change', function () { if (dIn.value && dIn.value !== dan) pojdiNa(dIn.value); else dIn.value = dan; });
+    dIn.addEventListener('change', function () { if (dIn.value && dIn.value !== dan && dIn.value <= danes10()) pojdiNa(dIn.value); else dIn.value = dan; });
     dIn.addEventListener('click', function () { try { if (dIn.showPicker) dIn.showPicker(); } catch (e) {} });   // računalnik: klik kjerkoli odpre koledar
     q('.vu-dodaj').addEventListener('click', function () {
-      var n = lst.querySelectorAll('.vu-izm[data-i^="n"]').length, pv = privzeta();
-      var r = izmena('n' + n, pv.in, pv.out); lst.appendChild(r); dotakni();
+      var n = 'n' + (q('.vu-vrste')._st = (q('.vu-vrste')._st || 0) + 1), pv = privzeta();
+      var r = izmena(n, pv.in, pv.out); lst.appendChild(r); dotakni();
       setTimeout(function () { try { r.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); } catch (e) {} }, 30);
     });
     lst.addEventListener('click', function (e) {
       var r = e.target.closest('.vu-izm'); if (!r) return;
       if (e.target.closest('.vu-odhod-dodaj')) {
-        if (dan === danes10()) { r._out = hmLocal(new Date()); if (r._out <= r._in) r._out = vuPlusMin(r._in, 1); }
-        else r._out = vuPlusMin(r._in, 8 * 60);
+        r._out = tece(r) ? hmLocal(new Date()) : vuPlusMin(r._in, 8 * 60);
+        if (r._out === r._in) r._out = vuPlusMin(r._in, 1);
         r._postaviOdhod(); dotakni(); return;
       }
       if (e.target.closest('.vu-odhod-x')) { r._out = ''; r._postaviOdhod(); dotakni(); return; }
@@ -3182,7 +3355,8 @@
       if (zaseden) return;
       // Shrani shrani, kar je v oknu (tudi privzeto izmeno praznega dne); brez sprememb samo zapre
       if (!dotaknjeno && !lst.querySelector('.vu-izm[data-i^="n"]')) { zapri(); return; }
-      if (await shrani()) { toast('Ure shranjene · ' + z.ime); zapri(); }
+      var iz = await shrani(); if (!iz) return;
+      zapri(); povej(iz, 'Ure so shranjene · ' + z.ime);
     });
     risiVrste(opt.fokus);   // podatki so že naloženi
   }
@@ -3216,7 +3390,7 @@
     }).join('');
   }
   async function naloziSkupineImena() {
-    try { var r = await deli('skupine', function () { return sb.from('article_groups').select('prefix,name'); }); if (!r.error) { SKUPINE_NAL = true; SKUPINE_IME = {}; (r.data || []).forEach(function (x) { if (x.name) SKUPINE_IME[x.prefix] = x.name; }); } } catch (e) {}
+    try { var r = await deli('skupine', function () { return sb.from('article_groups').select('prefix,name').is('deleted_at', null); }); if (!r.error) { SKUPINE_NAL = true; SKUPINE_IME = {}; (r.data || []).forEach(function (x) { if (x.name) SKUPINE_IME[x.prefix] = x.name; }); } } catch (e) {}
   }
   // Enoten prikaz teže: brez presledka, vejica, nad 1000 kg v tonah.
   // 1kg · 12,45kg · 123,45kg · 1,2345t · 12,345t
@@ -3229,6 +3403,10 @@
     return s + '\u00a0' + u;   // nedeljiv presledek: »88,1 kg« (število in enota ostaneta skupaj)
   }
   function fmtTeza(t) { return tezaFmt(t); }
+  function tezaVnos(t) {   // teža na kos v polju: »0,80«, več decimalk le, če so vpisane
+    if (t == null || t === '' || isNaN(Number(t))) return '';
+    return Number(t).toFixed(Math.max(2, (String(t).split('.')[1] || '').length)).replace('.', ',');
+  }
   function artNextNum(pre) { var max = 0; (CENIK || []).forEach(function (x) { var s = normId(x.koda); if (s.slice(0, 2) === pre) { var n = parseInt(s.slice(2), 10); if (!isNaN(n) && n > max) max = n; } }); return pad3(max + 1); }
   function artikliGrupe() {
     var g = {};
@@ -3283,43 +3461,18 @@
     for (var i = 0; i < priced.length; i++) { var p = CENIKMAP[priced[i].cena_sifra]; if (!p) return null; prefs[artPrefix(p.koda)] = 1; }
     var ks = Object.keys(prefs); return ks.length === 1 ? ks[0] : null;
   }
-  // Artikli, ki jih portal strankam doda MNOŽIČNO (cenik skupine, splošni cenik, nov artikel za
-  // vse, uvoz), so v aplikaciji skriti (viden_app: false), dokler jih stranka ne dobi na spremni
-  // list (sprožilec iz 45_skrij_neuporabljene.sql) ali jih kdo ne obkljuka »app«. Artikel, ki ga
-  // dodaš ročno ENI stranki, je viden. Prej je bil vsak nov artikel viden pri vseh strankah.
-  // Zamenja cenik stranke z danimi šiframi (prazen seznam → izprazni).
-  // Vsak napačen odgovor baze VRŽE napako (klicatelj jo mora prestreči in prikazati) —
-  // prej se je tiho pogoltnila, zato je »dodal« lokalno, v bazi pa ne.
-  async function nastaviSkupinoStranki(orgId, ciljneSifre) {
-    ciljneSifre = ciljneSifre || [];
-    var obst = {}; (CLANI || []).forEach(function (a) { if (a.org_id === orgId && a.cena_sifra != null) obst[a.cena_sifra] = a; });
-    var vstavi = [];
-    for (var j = 0; j < ciljneSifre.length; j++) {
-      var sif = ciljneSifre[j];
-      if (obst[sif]) { var u = await sb.from('articles').update({ sort_order: j }).eq('org_id', orgId).eq('cena_sifra', sif); if (u.error) throw u.error; obst[sif].sort_order = j; delete obst[sif]; }
-      else { var p = CENIKMAP[sif]; vstavi.push({ org_id: orgId, name: (p ? p.naziv : '') || '', cena_sifra: sif, sort_order: j, viden_app: false }); }
-    }
-    // Manjkajoče artikle vstavi v ENEM zahtevku (hitro + brez delnega stanja).
-    if (vstavi.length) {
-      var ins = await sb.from('articles').insert(vstavi).select('id,org_id,name,cena_sifra,sort_order');
-      if (ins.error) throw ins.error;
-      if (CLANI && ins.data) ins.data.forEach(function (r) { CLANI.push(r); });
-    }
-    var odstrani = Object.keys(obst);
-    for (var k = 0; k < odstrani.length; k++) {
-      var s2 = parseInt(odstrani[k], 10);
-      var d = await sb.from('articles').delete().eq('org_id', orgId).eq('cena_sifra', s2);
-      if (d.error) throw d.error;
-      if (CLANI) CLANI = CLANI.filter(function (a) { return !(a.org_id === orgId && a.cena_sifra === s2); });
-    }
-    var brez = (CLANI || []).filter(function (a) { return a.org_id === orgId && a.cena_sifra == null && a.id != null; });
-    for (var m = 0; m < brez.length; m++) { var d2 = await sb.from('articles').delete().eq('id', brez[m].id); if (d2.error) throw d2.error; }
-    if (CLANI) CLANI = CLANI.filter(function (a) { return !(a.org_id === orgId && a.cena_sifra == null); });
+  // Stranka dobi natanko te artikle v tem vrstnem redu (prazen seznam → brez cenika). Vse naredi baza v enem zapisu
+  // (85_cenik_stranke.sql). Kar je stranka že imela na listih, obdrži povezavo, težo in vidnost; nov artikel je v
+  // aplikaciji skrit, dokler ga stranka ne dobi na spremni list ali ga kdo ne obkljuka »V aplikaciji«.
+  async function nastaviSkupinoStranki(orgId, sifre) {
+    var r = await sb.rpc('stranka_cenik', { p_org: orgId, p_sifre: sifre || [], p_izprazni: !(sifre && sifre.length) });
+    if (r.error) throw r.error;
+    return r.data || {};
   }
   // V odprtem ceniku se ureja vrstica ali je že kaj vpisano pri novem artiklu.
   function artUrejaSe() {
     var t = _okno && _okno.telo; if (!t) return false;
-    return !!t.querySelector('.art-row-edit') || [].some.call(t.querySelectorAll('.art-add-new input'), function (f) { return f.value !== f.defaultValue; });
+    return !!t.querySelector('.art-row-edit') || artNovVpisan(t.querySelector('.art-add-new'));
   }
   async function risiArtikli() {
     var box = $('artList'); if (!box) return;
@@ -3330,7 +3483,30 @@
       await naloziSkupineImena();
       if (!artUrejaSe()) artRender();   // napol vpisana cena ali nov artikel ostane; svežo vsebino prinese izris ob shranjevanju
       box.dataset.loaded = '1';
-    } catch (e) { if (!box.dataset.loaded) box.innerHTML = '<div class="pris-card"><p class="u-sub">Napaka pri nalaganju: ' + escape_(e && e.message ? e.message : e) + '</p></div>'; }
+    } catch (e) { if (!box.dataset.loaded) box.innerHTML = '<div class="pris-card"><p class="u-sub">' + escape_(napakaKratko(e)) + '</p></div>'; }
+  }
+  function artVrsticaHtml(x) {
+    var c = Number(x.cena1) || 0, pot = !!x.cena_potrjena;
+    var stanje = c <= 0 ? 'cena-nic' : (pot ? 'cena-ok' : 'cena-ni');   // rdeča / zelena / oranžna
+    return '<div class="art-row ' + stanje + '" data-s="' + x.sifra + '"><span class="art-r-id">' + escape_(normId(x.koda) || '—') + '</span>' +
+      '<span class="art-r-nm">' + escape_(x.naziv || '') + '</span>' +
+      '<span class="art-r-cena">' + cenaFmt(x.cena1) + '</span>' +
+      '<label class="art-chk' + (c <= 0 ? ' dis' : '') + '"><input type="checkbox" aria-label="Cena potrjena: ' + escape_(x.naziv || '') + '" data-cpot="' + x.sifra + '"' + (pot ? ' checked' : '') + (c <= 0 ? ' disabled' : '') + '><span class="art-chk-box"></span><span class="art-chk-t">Potrjena</span></label>' +
+      '<span class="art-r-acts">' +
+        '<button type="button" class="art-grip dnd-handle" title="Povleci za razvrščanje" aria-label="Razvrsti">' + DND_ICON + '</button><button type="button" class="art-r-edit" data-aedit="' + x.sifra + '" title="Uredi" aria-label="Uredi">' + IKO_T_SVINC + '</button><button type="button" class="art-r-del" data-adel="' + x.sifra + '" title="Izbriši artikel" aria-label="Izbriši artikel">' + IKO_KOS + '</button></span></div>';
+  }
+  function artVrsticeVezi(kje) {
+    kje.querySelectorAll('[data-aedit]').forEach(function (b) { b.addEventListener('click', function (e) { e.stopPropagation(); artUredi(parseInt(b.dataset.aedit, 10)); }); });
+    kje.querySelectorAll('[data-adel]').forEach(function (b) { b.addEventListener('click', function (e) { e.stopPropagation(); artIzbrisi(parseInt(b.dataset.adel, 10)); }); });
+    kje.querySelectorAll('[data-cpot]').forEach(function (cb) { cb.addEventListener('click', function (e) { e.stopPropagation(); }); cb.addEventListener('change', function (e) { e.stopPropagation(); artPotrdiCeno(parseInt(cb.dataset.cpot, 10), cb.checked); }); });
+  }
+  // Ena vrstica na novo: druge, ki se morda še urejajo, ostanejo kot so.
+  function artVrsticaZnova(row, x) {
+    var d = document.createElement('div'); d.innerHTML = artVrsticaHtml(x);
+    var nova = d.firstChild, rows = row.parentNode;
+    if (!rows) { artRender(); return; }
+    rows.replaceChild(nova, row); artVrsticeVezi(nova);
+    dndSort(rows, '.art-row', '.art-grip', function () { artShraniVrstniRed(rows); });
   }
   function artRender() {
     var box = $('artList'); if (!box) return;
@@ -3347,37 +3523,26 @@
     _artOpen = {};
     box.innerHTML = (prefs.length ? '<div class="art-skupine">' + prefs.map(function (pre) {
       var arts = grupe[pre] || []; var open = false; var str = strPoGrupi[pre] || [];
-      var rows = arts.map(function (x) {
-        var c = Number(x.cena1) || 0;
-        var pot = !!x.cena_potrjena;
-        var stanje = c <= 0 ? 'cena-nic' : (pot ? 'cena-ok' : 'cena-ni');   // rdeča / zelena / oranžna
-        return '<div class="art-row ' + stanje + '" data-s="' + x.sifra + '"><span class="art-r-id">' + escape_(normId(x.koda) || '—') + '</span>' +
-          '<span class="art-r-nm">' + escape_(x.naziv || '') + '</span>' +
-          '<span class="art-r-cena">' + cenaFmt(x.cena1) + '</span>' +
-          '<label class="art-chk' + (c <= 0 ? ' dis' : '') + '"><input type="checkbox" aria-label="Cena potrjena: ' + escape_(x.naziv || '') + '" data-cpot="' + x.sifra + '"' + (pot ? ' checked' : '') + (c <= 0 ? ' disabled' : '') + '><span class="art-chk-box"></span><span class="art-chk-t">Potrjena</span></label>' +
-          '<span class="art-r-acts">' +
-            '<button type="button" class="art-grip dnd-handle" title="Povleci za razvrščanje" aria-label="Razvrsti">' + DND_ICON + '</button><button type="button" class="art-r-edit" data-aedit="' + x.sifra + '" title="Uredi" aria-label="Uredi">' + IKO_T_SVINC + '</button><button type="button" class="art-r-del" data-adel="' + x.sifra + '" title="Izbriši artikel" aria-label="Izbriši artikel">' + IKO_KOS + '</button></span></div>';
-      }).join('');
+      var rows = arts.map(artVrsticaHtml).join('');
       var stranke = str.length ? escape_(str.map(function (o) { return ORGIME[o.id] || o.name; }).join(', ')) : 'Brez strank', koda = SKUPINE_IME[pre] || pre === 'SC' ? escape_(pre) + ' · ' : '';   // brez imena je koda že v naslovu
       return '<div class="cgrp' + (open ? ' open' : '') + '" data-pre="' + escape_(pre) + '"><div class="cgrp-head-row"><button type="button" class="cgrp-h' + (open ? ' open' : '') + '" data-artgrp="' + escape_(pre) + '" style="' + naslovnica(null, pre) + '">' +
-        '<span class="cgrp-name"><span class="cgrp-nm">' + escape_(imeSkupine(pre)) + '</span><span class="cgrp-sub">' + koda + (str.length ? sklonStrank(str.length) : 'brez strank') + '</span></span>' +
+        '<span class="cgrp-name"><span class="cgrp-nm">' + escape_(imeSkupine(pre)) + '</span><span class="cgrp-sub">' + koda + (str.length ? sklonStrank(str.length) : koda ? 'brez strank' : 'Brez strank') + '</span></span>' +
         '<span class="cgrp-count">' + sklonArtiklov(arts.length) + '</span><span class="cgrp-chev" aria-hidden="true">›</span></button></div>' +
         '<div class="cgrp-body' + (open ? ' show' : '') + '">' +
-        '<div class="art-assign"><p class="art-assign-str">' + stranke + '</p><div class="art-assign-acts"><button type="button" class="cgrp-btn ghost art-preime" data-pre="' + escape_(pre) + '">Preimenuj</button><button type="button" class="cgrp-btn ghost art-dodeli" data-pre="' + escape_(pre) + '">Uredi stranke</button></div></div>' +
+        '<div class="art-assign"><p class="art-assign-str">' + stranke + '</p><div class="art-assign-acts"><button type="button" class="cgrp-btn ghost art-preime" data-pre="' + escape_(pre) + '">Preimenuj</button><button type="button" class="cgrp-btn ghost art-dodeli" data-pre="' + escape_(pre) + '">Uredi stranke</button><button type="button" class="cgrp-btn art-potrdi" data-pre="' + escape_(pre) + '">Potrdi cene</button></div></div>' +
         '<div class="art-thead"><span>Šifra</span><span>Naziv</span><span>Cena</span><span>Potrjena</span><span></span></div><div class="art-rows">' + rows + '</div>' +
         '<div class="art-add-new"><input type="text" class="art-nn-nm" placeholder="Nov artikel"><input type="text" class="art-nn-id" aria-label="Šifra" maxlength="5" value="' + escape_(pre + artNextNum(pre)) + '"><input type="text" inputmode="decimal" class="art-nn-cena" placeholder="€" aria-label="Cena"><button type="button" class="cgrp-btn art-nn-btn" data-pre="' + escape_(pre) + '">' + IKO_T_PLUS + 'Dodaj</button></div>' +
         '<div class="art-noga"><button type="button" class="cgrp-btn danger art-delskup" data-pre="' + escape_(pre) + '">Izbriši cenik</button></div>' +
         '</div></div>';
-    }).join('') + '</div>' : '<div class="pris-card"><p class="u-sub">Ni artiklov.</p></div>');
+    }).join('') + '</div>' : '<div class="pris-card"><p class="u-sub">Ni artiklov</p></div>');
 
     box.querySelectorAll('[data-artgrp]').forEach(function (h) { h.addEventListener('click', function () { artOdpriSkupino(h.dataset.artgrp); }); });
-    box.querySelectorAll('[data-aedit]').forEach(function (b) { b.addEventListener('click', function (e) { e.stopPropagation(); artUredi(parseInt(b.dataset.aedit, 10)); }); });
-    box.querySelectorAll('[data-adel]').forEach(function (b) { b.addEventListener('click', function (e) { e.stopPropagation(); artIzbrisi(parseInt(b.dataset.adel, 10)); }); });
-    box.querySelectorAll('.art-dodeli').forEach(function (b) { b.addEventListener('click', function (e) { e.stopPropagation(); artDodeli(b.dataset.pre); }); });
+    box.querySelectorAll('.art-dodeli').forEach(function (b) { b.addEventListener('click', function (e) { e.stopPropagation(); artDodeli(b.dataset.pre, b); }); });
     box.querySelectorAll('.art-preime').forEach(function (b) { b.addEventListener('click', function (e) { e.stopPropagation(); artPreimenujSkupino(b.dataset.pre); }); });
     box.querySelectorAll('.art-delskup').forEach(function (b) { b.addEventListener('click', function (e) { e.stopPropagation(); artIzbrisiSkupino(b.dataset.pre); }); });
+    box.querySelectorAll('.art-potrdi').forEach(function (b) { artPotrdiGumb(b.closest('.cgrp-body')); b.addEventListener('click', function (e) { e.stopPropagation(); artPotrdiVse(b); }); });
     box.querySelectorAll('.art-nn-btn').forEach(function (b) { b.addEventListener('click', function (e) { e.stopPropagation(); artDodajNov(b.dataset.pre, b.closest('.art-add-new')); }); });
-    box.querySelectorAll('[data-cpot]').forEach(function (cb) { cb.addEventListener('click', function (e) { e.stopPropagation(); }); cb.addEventListener('change', function (e) { e.stopPropagation(); artPotrdiCeno(parseInt(cb.dataset.cpot, 10), cb.checked); }); });
+    artVrsticeVezi(box);
     box.querySelectorAll('.art-rows').forEach(function (rw) { dndSort(rw, '.art-row', '.art-grip', function () { artShraniVrstniRed(rw); }); });
     requestAnimationFrame(function () { window.scrollTo(0, _sy); });
     oknoPoIzrisu();   // odprto okno skupine dobi svežo vsebino (ali se zapre, če skupine ni več)
@@ -3401,40 +3566,69 @@
     var body = k.querySelector('.cgrp-body'); if (!body) return;
     oknoOdpri(k, body, function () { return artNajdiSkupino(pre); }, {
       glava: artGlavaOkna,
-      osvezi: function (k2) { return k2.querySelector('.cgrp-body'); }
+      osvezi: function (k2) { return k2.querySelector('.cgrp-body'); },
+      varuj: 'Shrani spremembe?', neshranjeno: artUrejaSe,
+      shrani: function () { var t = _okno.telo, nov = t.querySelector('.art-add-new'); t.querySelectorAll('.ae-save').forEach(function (b) { b.click(); }); if (artNovVpisan(nov)) nov.querySelector('.art-nn-btn').click(); },
+      zavrzi: function () {
+        var t = _okno.telo;
+        t.querySelectorAll('.art-row-edit').forEach(function (row) { var rec = CENIKMAP[+row.dataset.s]; if (rec) artVrsticaZnova(row, rec); });
+        t.querySelectorAll('.art-add-new input').forEach(function (f) { f.value = f.defaultValue; });
+      }
     });
   }
+  function artNovVpisan(kje) { return !!kje && [].some.call(kje.querySelectorAll('input'), function (f) { return f.value !== f.defaultValue; }); }
+  // »Shrani« ob zapiranju: ko je shranjeno vse, se okno zapre
+  function artPoShranitvi() { var o = _okno; if (o && o.poShranitvi && !artUrejaSe()) { o.poShranitvi = false; oknoZapri(); } }
   async function artPotrdiCeno(sifra, on) {
-    var rec = CENIKMAP[sifra];
     var up = await sb.from('pricelist').update({ cena_potrjena: on, updated_at: new Date().toISOString() }).eq('sifra', sifra);
     if (up.error) { toast(napakaBesedilo(up.error)); artRender(); return; }
+    artCenaStanje(sifra, on);
+  }
+  function artCenaStanje(sifra, on) {
+    var rec = CENIKMAP[sifra];
     if (rec) rec.cena_potrjena = on;
     var rec2 = (CENIK || []).find(function (p) { return p.sifra === sifra; }); if (rec2) rec2.cena_potrjena = on;
     var row = document.querySelector('.art-row[data-s="' + sifra + '"]');
     if (row) {
-      var c = Number(rec ? rec.cena1 : 0) || 0;
+      var c = Number(rec ? rec.cena1 : 0) || 0, cb = row.querySelector('[data-cpot]');
       row.classList.remove('cena-ok', 'cena-ni', 'cena-nic');
       row.classList.add(c <= 0 ? 'cena-nic' : (on ? 'cena-ok' : 'cena-ni'));
+      if (cb) cb.checked = on;
+      artPotrdiGumb(row.closest('.cgrp-body'));
     }
+  }
+  // »Potrdi cene« je v ceniku le, dokler sta nepotrjeni vsaj dve ceni (eno potrdi kljukica v vrstici).
+  function artPotrdiGumb(kje) {
+    var g = kje && kje.querySelector('.art-potrdi'); if (g) g.hidden = kje.querySelectorAll('.art-row.cena-ni').length < 2;
+  }
+  async function artPotrdiVse(gumb) {
+    var kje = gumb.closest('.cgrp-body'); if (!kje || gumb.disabled) return;
+    var sifre = [].map.call(kje.querySelectorAll('.art-row.cena-ni:not(.art-row-edit)'), function (r) { return parseInt(r.dataset.s, 10); });
+    if (!sifre.length) return;
+    var nastavi = async function (on) {
+      var r = await sb.from('pricelist').update({ cena_potrjena: on, updated_at: new Date().toISOString() }).in('sifra', sifre);
+      if (r.error) { toast(napakaBesedilo(r.error)); return false; }
+      sifre.forEach(function (s) { artCenaStanje(s, on); });
+      logDodaj('Artikli', on ? 'Cene potrjene' : 'Potrditev preklicana', 'Cenik »' + imeSkupine(gumb.dataset.pre) + '« (' + sklonArtiklov(sifre.length) + ')');
+      return true;
+    };
+    gumb.disabled = true;
+    var ok = await nastavi(true);
+    gumb.disabled = false;
+    if (ok) toast('Cene so potrjene · ' + sklonArtiklov(sifre.length), { besedilo: 'Razveljavi', ob: function () { nastavi(false); } });
   }
   async function artShraniVrstniRed(container) {
     var els = [].slice.call(container.querySelectorAll('.art-row'));
     if (!els.length) return;
-    var upd = [];
-    els.forEach(function (el, i) {
-      var sif = parseInt(el.dataset.s, 10); if (isNaN(sif)) return;
-      upd.push(sb.from('pricelist').update({ sort_order: i }).eq('sifra', sif));
-      // vrstni red prenesi tudi na artikle vseh strank (to bere tablica)
-      upd.push(sb.from('articles').update({ sort_order: i }).eq('cena_sifra', sif));
+    // velja tudi pri vseh strankah (to bere tablica)
+    var sifre = els.map(function (el) { return parseInt(el.dataset.s, 10); }).filter(function (s) { return !isNaN(s); });
+    var r = await sb.rpc('cenik_vrstni_red', { p_sifre: sifre });
+    if (r.error) { toast(napakaBesedilo(r.error)); artRender(); return; }   // vrstni red iz baze
+    sifre.forEach(function (sif, i) {
       if (CENIKMAP[sif]) CENIKMAP[sif].sort_order = i;
-      var rec = (CENIK || []).find(function (p) { return p.sifra === sif; }); if (rec) rec.sort_order = i;
       (CLANI || []).forEach(function (a) { if (a.cena_sifra === sif) a.sort_order = i; });
     });
-    try {
-      var res = await Promise.all(upd);
-      if (res.some(function (r) { return r.error; })) toast('Vrstni red morda ni v celoti shranjen.');
-      else toast('Vrstni red shranjen.');
-    } catch (e) { toast('Napaka pri shranjevanju vrstnega reda.'); }
+    toast('Vrstni red je shranjen');
   }
   function artUredi(sifra) {
     var rec = CENIKMAP[sifra]; if (!rec) return;
@@ -3448,7 +3642,7 @@
     row.querySelector('.ae-nm').value = rec.naziv || '';
     row.querySelector('.ae-id').value = normId(rec.koda);
     row.querySelector('.ae-cena').value = String(rec.cena1 != null ? rec.cena1 : '').replace('.', ',');
-    row.querySelector('.ae-cancel').addEventListener('click', function () { artRender(); });
+    row.querySelector('.ae-cancel').addEventListener('click', function () { artVrsticaZnova(row, rec); });
     row.querySelector('.ae-save').addEventListener('click', async function () {
       var nm = row.querySelector('.ae-nm').value.trim();
       var nid = normId(row.querySelector('.ae-id').value);
@@ -3458,24 +3652,32 @@
       if (!nm) return narobe('Vpiši naziv.', '.ae-nm');
       if (nid && !veljavenId(nid)) return narobe('Šifra ima 2 črki in 3 številke, na primer PV001.', '.ae-id');
       if (nid && nid !== normId(rec.koda) && idZaseden(nid, sifra)) return narobe('Šifra ' + nid + ' že obstaja.', '.ae-id');
-      var cena = cRaw === '' ? (rec.cena1 || 0) : parseFloat(cRaw.replace(',', '.'));
-      if (isNaN(cena) || cena < 0) return narobe('Neveljavna cena.', '.ae-cena');
-      var patch = { naziv: nm, cena1: cena, updated_at: new Date().toISOString() };
+      var cena = vnosStevilo(cRaw);
+      if (cena == null) cena = rec.cena1 || 0;
+      if (isNaN(cena)) return narobe('Neveljavna cena.', '.ae-cena');
+      // Shrani se le, kar je spremenjeno: cenik je lahko odprt že dlje, nova cena sodelavca mora ostati.
+      var patch = {}, _spr = [], novNaziv = nm !== (rec.naziv || '');
+      if (cena !== (Number(rec.cena1) || 0)) { patch.cena1 = cena; patch.cena_potrjena = false; _spr.push('cena ' + cenaFmt(cena)); }   // nova cena spet čaka na potrditev
       if (nid && nid !== normId(rec.koda)) patch.koda = nid;
-      if (cena !== rec.cena1) patch.cena_potrjena = false;   // spremenjena cena → znova potrebna potrditev (oranžna)
+      if (!novNaziv && !Object.keys(patch).length) { artVrsticaZnova(row, rec); artPoShranitvi(); return; }
       gumb.disabled = true;
-      var e1 = (await sb.from('pricelist').update(patch).eq('sifra', sifra)).error;
-      if (e1) { gumb.disabled = false; toast(napakaBesedilo(e1)); return; }
-      if (nm !== rec.naziv) await posodobiImeArtikla(sifra, nm);
-      var _spr = []; if (nm !== rec.naziv) _spr.push('naziv'); if (cena !== rec.cena1) _spr.push('cena ' + cenaFmt(cena));
-      rec.naziv = nm; rec.cena1 = cena; if (patch.koda) rec.koda = nid; if ('cena_potrjena' in patch) rec.cena_potrjena = false; zgradiCenikMap();
+      if (Object.keys(patch).length) {
+        var e1 = (await sb.from('pricelist').update(Object.assign({ updated_at: new Date().toISOString() }, patch)).eq('sifra', sifra)).error;
+        if (e1) { gumb.disabled = false; if (e1.code === '23505') { narobe('Šifra ' + nid + ' že obstaja.', '.ae-id'); return; } toast(napakaBesedilo(e1)); return; }
+        Object.assign(rec, patch); zgradiCenikMap();
+      }
+      if (novNaziv) {   // cenik, stranke in listi zadnjih treh mesecev v enem zapisu (87)
+        try { await posodobiImeArtikla(sifra, nm); }
+        catch (e2) { gumb.disabled = false; toast('Naziv ni spremenjen. ' + napakaBesedilo(e2)); return; }
+        rec.naziv = nm; _spr.unshift('naziv');
+      }
       logDodaj('Artikli', 'Urejeno', 'Artikel »' + nm + '«' + (_spr.length ? ' (' + _spr.join(', ') + ')' : ''));
-      toast('Shranjeno.'); artRender();
+      toast('Artikel je shranjen'); artVrsticaZnova(row, rec); artPoShranitvi();
     });
     // Enter shrani, Esc prekliče samo vrstico (okno ostane odprto)
     row.querySelectorAll('input').forEach(function (el) { el.addEventListener('keydown', function (e) {
       if (e.key === 'Enter') { e.preventDefault(); row.querySelector('.ae-save').click(); }
-      else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); artRender(); }
+      else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); artVrsticaZnova(row, rec); }
     }); });
     if (window.matchMedia('(hover:hover)').matches) { var cenaPolje = row.querySelector('.ae-cena'); cenaPolje.focus(); cenaPolje.select(); }
   }
@@ -3483,29 +3685,29 @@
     var rec = CENIKMAP[sifra]; if (!rec) return;
     var ok = await potrdiModal({ naslov: 'Izbriši artikel?', sporocilo: (rec.naziv || ('#' + sifra)) + '\n\nIzbriše se tudi pri vseh strankah. Obnoviš ga lahko 30 dni.', potrdi: 'Izbriši', nevarno: true });
     if (!ok) return;
-    var bili = (await sb.from('articles').select('*').eq('cena_sifra', sifra)).data || [];   // celi zapisi pri strankah (teža, vidnost v aplikaciji) za razveljavitev
-    var e1 = (await sb.from('pricelist').update({ deleted_at: new Date().toISOString() }).eq('sifra', sifra)).error;
-    if (e1) { toast(napakaBesedilo(e1)); return; }
-    var e2 = (await sb.from('articles').delete().eq('cena_sifra', sifra)).error;
+    // Najprej pri strankah (kar je na listih, baza upokoji: 84), nato v ceniku. Celi zapisi so za razveljavitev.
+    var b = await sb.from('articles').select('*').eq('cena_sifra', sifra).eq('aktiven', true);
+    if (b.error) { toast(napakaBesedilo(b.error)); return; }
+    var e2 = (await sb.from('articles').delete().eq('cena_sifra', sifra).eq('aktiven', true)).error;
     if (e2) { toast(napakaBesedilo(e2)); return; }
-    if (CLANI) CLANI = CLANI.filter(function (a) { return a.cena_sifra !== sifra; });
-    CENIK = CENIK.filter(function (x) { return x.sifra !== sifra; }); zgradiCenikMap();
+    var e1 = (await sb.from('pricelist').update({ deleted_at: new Date().toISOString() }).eq('sifra', sifra)).error;
+    if (e1) { if (b.data.length) await sb.from('articles').upsert(b.data); toast(napakaBesedilo(e1)); return; }
+    CENIK = CENIK.filter(function (x) { return x.sifra !== sifra; }); zgradiCenikMap(); await naloziClane(true);
     logDodaj('Artikli', 'Izbrisano', 'Artikel »' + (rec.naziv || ('#' + sifra)) + '«');
     toastIzbris('Artikel je izbrisan', 'pricelist', 'sifra', sifra, async function () {
-      if (bili.length) { var ev = (await sb.from('articles').insert(bili)).error; if (ev) toast(napakaBesedilo(ev)); }
+      if (b.data.length) { var ev = (await sb.from('articles').upsert(b.data)).error; if (ev) toast(napakaBesedilo(ev)); }
       await nalozicenik(true); await naloziClane(true); logDodaj('Artikli', 'Obnovljeno', 'Artikel »' + (rec.naziv || ('#' + sifra)) + '«'); artRender();
     });
     artRender();
   }
   // Artikel dobijo vse stranke, ki uporabljajo njegov cenik (nov ali obnovljen artikel); vrne število strank
-  async function artStrankam(pre, sifra, nm) {
-    var cilj = (ORGSEZNAM || []).filter(function (o) { return strankaSkupina(o.id) === pre; }), dodanih = 0;
-    for (var i = 0; i < cilj.length; i++) {
-      var oid = cilj[i].id, maxo = -1; (CLANI || []).forEach(function (a) { if (a.org_id === oid && typeof a.sort_order === 'number' && a.sort_order > maxo) maxo = a.sort_order; });
-      var ins = await sb.from('articles').insert({ org_id: oid, name: nm, cena_sifra: sifra, sort_order: maxo + 1, viden_app: false }).select('id').maybeSingle();
-      if (!(ins && ins.error)) { if (CLANI) CLANI.push({ id: ins && ins.data ? ins.data.id : null, org_id: oid, name: nm, cena_sifra: sifra, sort_order: maxo + 1 }); dodanih++; }
-    }
-    return dodanih;
+  async function artStrankam(pre, sifra) {
+    var cilj = (ORGSEZNAM || []).filter(function (o) { return strankaSkupina(o.id) === pre; }).map(function (o) { return o.id; });
+    if (!cilj.length) return 0;
+    var r = await sb.rpc('artikel_strankam', { p_sifra: sifra, p_orgs: cilj });
+    if (r.error) throw r.error;
+    await naloziClane(true);
+    return (r.data || []).filter(function (x) { return x.nov; }).length;
   }
   async function artDodajNov(pre, wrap) {
     if (!wrap) return;
@@ -3515,109 +3717,164 @@
     if (!nm) { toast('Vpiši naziv.'); return; }
     if (!veljavenId(id)) { toast('Šifra ima 2 črki in 3 številke, na primer PV001.'); return; }
     if (idZaseden(id, null)) { toast('Šifra ' + id + ' že obstaja.'); return; }
-    var cena = cRaw === '' ? 0 : parseFloat(cRaw.replace(',', '.'));
-    if (isNaN(cena) || cena < 0) cena = 0;
-    var sifra = await naslednjaSifra();
-    var rec = { sifra: sifra, koda: id, naziv: nm, em: 'kos', cena1: cena, cena2: cena, org_id: null, sort_order: (CENIK ? CENIK.length : 0) };
-    var e = (await sb.from('pricelist').insert(rec)).error;
-    if (e) { toast(napakaBesedilo(e)); return; }
-    CENIK.push(rec); zgradiCenikMap();
-    var dodanih = await artStrankam(pre, sifra, nm);
-    _artOpen = {}; _artOpen[pre] = true; logDodaj('Artikli', 'Dodano', 'Artikel »' + nm + '« (' + id + ')'); toast('Artikel dodan' + (dodanih ? ' ' + stevilo(dodanih) + ' ' + (dodanih % 100 === 1 ? 'stranki' : dodanih % 100 === 2 ? 'strankama' : 'strankam') : '')); artRender();
+    var cena = vnosStevilo(cRaw) || (cRaw && isNaN(vnosStevilo(cRaw)) ? NaN : 0);
+    if (isNaN(cena)) { toast('Neveljavna cena.'); wrap.querySelector('.art-nn-cena').focus(); return; }
+    var gumb = wrap.querySelector('.art-nn-btn'); if (gumb.disabled) return; gumb.disabled = true;
+    var rec = { sifra: null, koda: id, naziv: nm, em: 'kos', cena1: cena, cena2: cena, org_id: null, sort_order: (CENIK ? CENIK.length : 0) };
+    for (var poskus = 0; ; poskus++) {
+      rec.sifra = await naslednjaSifra();
+      var e = (await sb.from('pricelist').insert(rec)).error;
+      if (!e) break;
+      // Šifra je zasedena: vpisal jo je kdo drug ali pa prejšnji poskus, ki mu je odgovor ušel. Isti artikel obvelja.
+      var ob = e.code === '23505' ? (await sb.from('pricelist').select('sifra,naziv,cena1').eq('koda', id).is('deleted_at', null).maybeSingle()).data : null;
+      if (ob && ob.naziv === nm && Number(ob.cena1) === cena) { rec.sifra = ob.sifra; break; }
+      if (ob || e.code !== '23505' || poskus > 2) { toast(ob ? 'Šifra ' + id + ' že obstaja.' : napakaBesedilo(e)); gumb.disabled = false; return; }
+    }
+    var sifra = rec.sifra;
+    if (!CENIKMAP[sifra]) CENIK.push(rec);
+    zgradiCenikMap();
+    var dodanih = 0;
+    try { dodanih = await artStrankam(pre, sifra); }
+    catch (e2) { toast('Artikel je v ceniku, strankam pa ni dodan. ' + napakaBesedilo(e2)); artRender(); return; }
+    _artOpen = {}; _artOpen[pre] = true; logDodaj('Artikli', 'Dodano', 'Artikel »' + nm + '« (' + id + ')'); toast('Artikel dodan' + (dodanih ? ' ' + stevilo(dodanih) + ' ' + (dodanih % 100 === 1 ? 'stranki' : dodanih % 100 === 2 ? 'strankama' : 'strankam') : '')); artRender(); artPoShranitvi();
   }
   // Modal »Nov cenik (skupina)«. opts.ime = predizpolnjeno ime; opts.onCreated(pre, ime)
   // se pokliče po uspešnem ustvarjanju (če ni podan, osveži pogled Artikli).
+  // Oznaka šifer iz imena cenika: začetnici prvih dveh besed, sicer prvi črki; prva, ki je še prosta
+  function cenikZasedene() { var z = {}; (CENIK || []).forEach(function (x) { z[artPrefix(x.koda)] = 1; }); Object.keys(SKUPINE_IME).forEach(function (k) { z[k] = 1; }); return z; }
+  function cenikOznaka(ime) {
+    var bes = String(ime || '').toUpperCase().split(/[^A-ZČŠŽ]+/).filter(Boolean), vse = bes.join(''), zas = cenikZasedene(), k = [];
+    if (bes.length > 1) k.push(bes[0][0] + bes[1][0]);
+    for (var i = 1; i < vse.length; i++) k.push(vse[0] + vse[i]);
+    return k.filter(function (o) { return !zas[o]; })[0] || '';
+  }
   function novCenikModal(opts) {
     opts = opts || {};
     var imeVal = opts.ime ? escape_(opts.ime) : '';
     var back = document.createElement('div'); back.className = 'sc-modal-back';
     back.innerHTML = '<div class="sc-modal" role="dialog" aria-modal="true"><h4>Nov cenik</h4>' +
-      '<label class="pris-lab">Ime cenika</label><input type="text" class="nc-ime sc-modal-input" value="' + imeVal + '">' +
-      '<label class="pris-lab">Oznaka v šifrah (2 črki)</label><input type="text" class="nc-pre sc-modal-input" maxlength="2" placeholder="PO" style="text-transform:uppercase">' +
-      '<div class="sc-modal-acts"><button type="button" class="sc-modal-btn ghost" data-no>Prekliči</button><button type="button" class="sc-modal-btn primary" data-yes>Ustvari</button></div></div>';
-    document.body.appendChild(back); requestAnimationFrame(function () { back.classList.add('show'); });
-    function zapri() { back.classList.remove('show'); setTimeout(function () { if (back.parentNode) back.parentNode.removeChild(back); }, 180); }
-    back.querySelector('[data-no]').addEventListener('click', zapri);
-    back.addEventListener('click', function (e) { if (e.target === back) zapri(); });
-    // Če je ime že predizpolnjeno (npr. iz naziva stranke), skoči na predpono.
-    setTimeout(function () { var el = back.querySelector(opts.ime ? '.nc-pre' : '.nc-ime'); if (el) el.focus(); }, 60);
+      '<label class="ur-f"><span>Ime cenika</span><input type="text" class="nc-ime" value="' + imeVal + '"></label>' +
+      '<label class="ur-f"><span>Oznaka šifer</span><input type="text" class="nc-pre" maxlength="2" autocapitalize="characters" autocomplete="off" style="text-transform:uppercase"></label><p class="ur-msg" data-msg></p>' +
+      '<div class="sc-modal-acts"><button type="button" class="sc-modal-btn ghost" data-no>Prekliči</button><button type="button" class="sc-modal-btn primary" data-yes>Dodaj</button></div></div>';
+    var zapri = obrazecOkno(back), msg = back.querySelector('[data-msg]');
+    back._koncaj = modalVaruj(back, zapri);
+    back.querySelector('.obr-telo').addEventListener('keydown', function (e) { if (e.key === 'Enter' && e.target.tagName === 'INPUT') { e.preventDefault(); back.querySelector('[data-yes]').click(); } });
+    var pIme = back.querySelector('.nc-ime'), pPre = back.querySelector('.nc-pre'), rocno = false;
+    var predlagaj = function () { if (!rocno) pPre.value = cenikOznaka(pIme.value); };
+    pIme.addEventListener('input', predlagaj); pPre.addEventListener('input', function () { rocno = !!pPre.value; });
+    predlagaj();
+    setTimeout(function () { pIme.focus(); }, 60);
     back.querySelector('[data-yes]').addEventListener('click', async function () {
       var ime = back.querySelector('.nc-ime').value.trim();
       var pre = normId(back.querySelector('.nc-pre').value);
-      if (!/^[A-ZČŠŽ]{2}$/.test(pre)) { toast('Oznaka sta 2 črki, npr. PO.'); return; }
-      var obst = {}; (CENIK || []).forEach(function (x) { obst[artPrefix(x.koda)] = 1; }); Object.keys(SKUPINE_IME).forEach(function (k) { obst[k] = 1; });
-      if (obst[pre]) { toast('Oznaka ' + pre + ' že obstaja.'); return; }
-      var r = await sb.from('article_groups').upsert({ prefix: pre, name: ime || null, updated_at: new Date().toISOString() }, { onConflict: 'prefix' });
-      if (r.error) { toast(napakaBesedilo(r.error)); return; }
-      if (ime) SKUPINE_IME[pre] = ime;
+      var btn = this, poljePre = back.querySelector('.nc-pre');
+      if (!ime) { napakaObr(msg, 'Vpiši ime.', pIme); return; }
+      if (!/^[A-ZČŠŽ]{2}$/.test(pre)) { napakaObr(msg, 'Oznaka sta dve črki.', poljePre); return; }
+      if (cenikZasedene()[pre]) { napakaObr(msg, 'Oznaka ' + pre + ' že obstaja.', poljePre); return; }
+      btn.disabled = true;
+      var r = await cenikImeShrani(pre, ime);
+      btn.disabled = false;
+      if (r.error) { napakaObr(msg, napakaBesedilo(r.error)); return; }
+      SKUPINE_IME[pre] = ime;
       zapri();
       if (typeof opts.onCreated === 'function') { opts.onCreated(pre, ime); }
-      else { _artOpen = {}; _artOpen[pre] = true; toast('Cenik je ustvarjen'); artRender(); }
+      else { _artOpen = {}; _artOpen[pre] = true; toast('Cenik je dodan'); artRender(); }
     });
   }
   function artNovCenik() { novCenikModal({}); }
   async function artPreimenujSkupino(pre) {
-    var novo = await vnesiModal({ naslov: 'Preimenuj cenik', oznaka: 'Ime cenika', privzeto: SKUPINE_IME[pre] || '', placeholder: imeSkupine(pre), potrdi: 'Shrani' });
+    var novo = await vnesiModal({ naslov: 'Preimenuj cenik', oznaka: 'Ime cenika', privzeto: imeSkupine(pre), potrdi: 'Shrani' });
     if (novo === null) return;
-    novo = novo.trim();
-    var r = await sb.from('article_groups').upsert({ prefix: pre, name: novo || null, updated_at: new Date().toISOString() }, { onConflict: 'prefix' });
+    novo = novo.trim(); if (novo === imeSkupine(pre)) return;
+    var r = await cenikImeShrani(pre, novo);
     if (r.error) { toast(napakaBesedilo(r.error)); return; }
     if (novo) SKUPINE_IME[pre] = novo; else delete SKUPINE_IME[pre];
     toast('Ime cenika je shranjeno'); artRender();
   }
+  // Cenik gre v koš kot en zapis: baza si zapomni ime, artikle in stranke (87) in jih vrne v enem koraku
   async function artIzbrisiSkupino(pre) {
-    var grupe = artikliGrupe(); var arts = grupe[pre] || [], ime = imeSkupine(pre);
-    var ok = await potrdiModal({ naslov: 'Izbriši cenik?', sporocilo: arts.length ? ime + ' · ' + sklonArtiklov(arts.length) + '. Artikli se izbrišejo tudi pri strankah in jih lahko obnoviš 30 dni.' : ime, potrdi: 'Izbriši', nevarno: true });
+    var arts = artikliGrupe()[pre] || [], ime = imeSkupine(pre);
+    var ok = await potrdiModal({ naslov: 'Izbriši cenik?', sporocilo: ime + (arts.length ? ' · ' + sklonArtiklov(arts.length) + '\n\nIzbriše se tudi pri strankah. Obnoviš ga lahko 30 dni.' : ''), potrdi: 'Izbriši', nevarno: true });
     if (!ok) return;
-    if (!arts.length) {   // prazen cenik: samo ime
-      var ep = (await sb.from('article_groups').delete().eq('prefix', pre)).error; if (ep) { toast(napakaBesedilo(ep)); return; }
-      delete SKUPINE_IME[pre]; delete _artOpen[pre]; logDodaj('Artikli', 'Izbrisano', 'Cenik »' + ime + '«'); toast('Cenik je izbrisan'); artRender(); return;
-    }
     toast('Brišem cenik …');
-    var sifre = arts.map(function (x) { return x.sifra; });
-    var e1 = (await sb.from('articles').delete().in('cena_sifra', sifre)).error;
-    if (e1) { toast(napakaBesedilo(e1)); return; }
-    var e2 = (await sb.from('pricelist').update({ deleted_at: new Date().toISOString() }).in('sifra', sifre)).error;
-    if (e2) { toast(napakaBesedilo(e2)); return; }
-    try { await sb.from('article_groups').delete().eq('prefix', pre); } catch (e) {}
-    var setSif = {}; sifre.forEach(function (s) { setSif[s] = 1; });
-    if (CLANI) CLANI = CLANI.filter(function (a) { return !setSif[a.cena_sifra]; });
-    CENIK = CENIK.filter(function (x) { return !setSif[x.sifra]; }); zgradiCenikMap();
-    delete SKUPINE_IME[pre]; delete _artOpen[pre];
-    logDodaj('Artikli', 'Izbrisano', 'Cenik »' + ime + '« (' + sklonArtiklov(arts.length) + ')'); toast('Cenik je izbrisan'); artRender();
+    var r = await sb.rpc('cenik_izbrisi', { p_predpona: pre });
+    if (r.error && r.error.code !== 'P0002') { toast(napakaBesedilo(r.error)); return; }   // P0002: medtem ga je izbrisal že kdo drug
+    delete _artOpen[pre];
+    await cenikNalozi(); artRender();
+    if (r.error) { toast(napakaBesedilo(r.error)); return; }
+    logDodaj('Artikli', 'Izbrisano', 'Cenik »' + ime + '«' + (arts.length ? ' (' + sklonArtiklov(arts.length) + ')' : ''));
+    toast('Cenik je izbrisan', { besedilo: 'Razveljavi', ob: function () { cenikIzKosa(pre, ime).then(function (vrnjen) { if (vrnjen) artRender(); }); } });
   }
-  function artDodeli(pre) {
-    var grupe = artikliGrupe(); var arts = grupe[pre] || []; var sifre = arts.map(function (x) { return x.sifra; });
+  async function cenikNalozi() { await Promise.all([nalozicenik(true), naloziClane(true), naloziSkupineImena()]); }
+  async function cenikIzKosa(pre, ime) {
+    var r = await sb.rpc('cenik_obnovi', { p_predpona: pre });
+    if (r.error) { toast(r.error.code === '23505' ? 'Šifro iz tega cenika ima medtem drug artikel.' : napakaBesedilo(r.error)); return false; }
+    await cenikNalozi();
+    logDodaj('Artikli', 'Obnovljeno', 'Cenik »' + ime + '«'); toast('Cenik je obnovljen');
+    return true;
+  }
+  // Šifro izbrisanega artikla je medtem lahko dobil drug: obnova ponudi naslednjo prosto (kot številka lista)
+  async function artIzKosa(sifra, koda) {
+    var r = await sb.from('pricelist').update({ deleted_at: null }).eq('sifra', sifra);
+    if (r.error && r.error.code === '23505') {
+      await nalozicenik(true);
+      var pre = artPrefix(koda), nova = pre + artNextNum(pre);
+      var ok = await potrdiModal({ naslov: 'Šifra je zasedena', sporocilo: 'Šifro ' + normId(koda) + ' ima medtem drug artikel. Obnovim ga s šifro ' + nova + '?', potrdi: 'Obnovi kot ' + nova });
+      if (!ok) return false;
+      r = await sb.from('pricelist').update({ deleted_at: null, koda: nova }).eq('sifra', sifra);
+    }
+    if (r.error) { toast(napakaBesedilo(r.error)); return false; }
+    return true;
+  }
+  // Iskanje v seznamu s kljukicami (brez šumnikov, po imenu); brez zadetka pove »Ni zadetkov«
+  function seznamIsci(polje, sez, sel) {
+    if (!polje) return;
+    polje.addEventListener('input', function () {
+      var q = iskBesede(polje.value), n = 0, p = sez.querySelector('.sez-prazno');
+      sez.querySelectorAll(sel).forEach(function (l) { var t = l.querySelector('span'); l.hidden = !iskUjema(q, (t || l).textContent); if (!l.hidden) n++; });
+      if (!p) { p = document.createElement('p'); p.className = 'u-sub sez-prazno'; p.textContent = 'Ni zadetkov'; sez.appendChild(p); }
+      p.hidden = n > 0;
+    });
+  }
+  // Cenik, artikli strank in stranke iz baze, preden se po njih kaj spremeni (medtem jih je lahko uredil kdo drug)
+  async function cenikSveze() {
+    var c = await nalozicenik(true), k = await naloziClane(true); await naloziOrge();
+    var e = (!c || !c.ok) ? (c && c.error) || new Error('Cenika ni bilo mogoče naložiti.') : k && k.error;
+    if (e) throw e;
+  }
+  async function artDodeli(pre, gumb) {
+    if (gumb.disabled) return;
+    gumb.disabled = true; gumb.classList.add('nalaga');
+    try { await cenikSveze(); } catch (e) { toast(napakaBesedilo(e)); return; } finally { gumb.disabled = false; gumb.classList.remove('nalaga'); }
+    var arts = artikliGrupe()[pre] || []; var sifre = arts.map(function (x) { return x.sifra; });
+    if (!sifre.length) { toast('Najprej dodaj artikel v cenik.'); return; }   // prazen cenik bi stranki pobral vse artikle
     var seznam = (ORGSEZNAM || []).slice().sort(function (a, b) { return (a.name || '').localeCompare(b.name || '', 'sl'); });
     var back = document.createElement('div'); back.className = 'sc-modal-back';
     seznam.sort(function (a, b) { return (strankaSkupina(b.id) === pre) - (strankaSkupina(a.id) === pre); });   // stranke s tem cenikom najprej
     // desno zdajšnji cenik stranke: kljukica ga zamenja
-    var rows = seznam.map(function (o) { var zdaj = strankaSkupina(o.id), checked = zdaj === pre; return '<label class="assign-chk"><input type="checkbox" data-org="' + o.id + '"' + (checked ? ' checked' : '') + '><span>' + escape_(o.name || '') + '</span>' + (checked ? '' : '<small>' + escape_(cenikStrankeIme(o.id)) + '</small>') + '</label>'; }).join('') || '<p class="u-sub">Ni strank.</p>';
-    back.innerHTML = '<div class="sc-modal sc-modal-sez" role="dialog" aria-modal="true"><h4>Stranke s tem cenikom</h4><p>' + escape_(imeSkupine(pre)) + '</p>' +
+    var rows = seznam.map(function (o) { var zdaj = strankaSkupina(o.id), checked = zdaj === pre; return '<label class="assign-chk"><input type="checkbox" data-org="' + o.id + '"' + (checked ? ' checked' : '') + '><span>' + escape_(o.name || '') + '</span>' + (checked ? '' : '<small>' + escape_(cenikStrankeIme(o.id)) + '</small>') + '</label>'; }).join('') || '<p class="u-sub">Ni strank</p>';
+    back.innerHTML = '<div class="sc-modal sc-modal-sez" role="dialog" aria-modal="true"><h4>Stranke s tem cenikom</h4><p class="obr-pod">' + escape_(imeSkupine(pre)) + '</p>' +
       (seznam.length > 8 ? '<input type="search" class="sc-modal-input" placeholder="Iskanje strank …" aria-label="Iskanje strank" data-isci>' : '') +
       '<div class="art-chk-list">' + rows + '</div>' +
       '<div class="sc-modal-acts"><button type="button" class="sc-modal-btn ghost" data-no>Prekliči</button><button type="button" class="sc-modal-btn primary" data-yes>Shrani</button></div></div>';
-    document.body.appendChild(back); requestAnimationFrame(function () { back.classList.add('show'); });
-    function zapri() { back.classList.remove('show'); setTimeout(function () { if (back.parentNode) back.parentNode.removeChild(back); }, 180); }
-    var isci = back.querySelector('[data-isci]'), vprasaj = modalVaruj(back.querySelector('.art-chk-list'), zapri);
-    if (isci) isci.addEventListener('input', function () { var q = isci.value.trim().toLowerCase(); back.querySelectorAll('.assign-chk').forEach(function (l) { l.hidden = !!q && l.textContent.toLowerCase().indexOf(q) < 0; }); });
-    back.querySelector('[data-no]').addEventListener('click', vprasaj);
-    back.addEventListener('click', function (e) { if (e.target === back) vprasaj(); });
+    var zapri = obrazecOkno(back), isci = back.querySelector('[data-isci]');
+    back._koncaj = modalVaruj(back.querySelector('.art-chk-list'), zapri);
+    seznamIsci(isci, back.querySelector('.art-chk-list'), '.assign-chk');
     back.querySelector('[data-yes]').addEventListener('click', async function () {
-      var checks = [].slice.call(back.querySelectorAll('.assign-chk input'));
-      zapri(); toast('Posodabljam cenike …');
-      try {
-        for (var i = 0; i < checks.length; i++) {
-          var org = checks[i].dataset.org, wasP = strankaSkupina(org) === pre, isC = checks[i].checked;
-          if (isC) await nastaviSkupinoStranki(org, sifre);        // uskladi (doda manjkajoče, popravi vrstni red)
-          else if (wasP) await nastaviSkupinoStranki(org, []);     // odstrani skupino
-        }
-        await naloziClane(true);                                  // uskladi lokalno stanje z bazo (resnica)
-        toast('Stranke so posodobljene');
-      } catch (e) {
-        try { await naloziClane(true); } catch (e2) {}
-        toast(napakaBesedilo(e));
+      // le spremenjene kljukice: cenik druge stranke je medtem lahko nastavil kdo drug
+      var checks = [].filter.call(back.querySelectorAll('.assign-chk input'), function (c) { return c.checked !== c.defaultChecked; });
+      zapri(); if (!checks.length) return;
+      toast('Posodabljam cenike …');
+      var napake = [];
+      try { var c = await nalozicenik(true); if (!c || !c.ok) throw (c && c.error) || new Error('Cenika ni bilo mogoče naložiti.'); sifre = (artikliGrupe()[pre] || []).map(function (x) { return x.sifra; }); }
+      catch (e) { toast(napakaBesedilo(e)); return; }
+      for (var i = 0; i < checks.length; i++) {
+        var org = checks[i].dataset.org;
+        try { await nastaviSkupinoStranki(org, checks[i].checked ? sifre : []); }   // brez kljukice: brez cenika
+        catch (e) { napake.push({ ime: ORGIME[org] || '', e: e }); }
       }
+      await naloziClane(true);
+      toast(napake.length ? napake.map(function (x) { return x.ime; }).join(', ') + ': ' + napakaBesedilo(napake[0].e) : 'Stranke so posodobljene');
       artRender();
     });
   }
@@ -3626,22 +3883,23 @@
     var ok = await potrdiModal({ naslov: 'Uskladi artikle?', sporocilo: 'Strankam se dodajo manjkajoči artikli njihovega cenika in odstranijo odvečni.', potrdi: 'Uskladi' });
     if (!ok) return;
     toast('Usklajujem …');
+    try { await cenikSveze(); } catch (e) { toast(napakaBesedilo(e)); return; }
     var grupe = artikliGrupe();
-    var dodanih = 0, obdelanih = 0;
+    var dodanih = 0, odstranjenih = 0, obdelanih = 0, napake = [];
     for (var oi = 0; oi < (ORGSEZNAM || []).length; oi++) {
       var org = ORGSEZNAM[oi];
       var pre = strankaSkupina(org.id);
       if (!pre) continue;
       var arts = grupe[pre] || [];
       var sifre = arts.map(function (x) { return x.sifra; });
-      var prej = (CLANI || []).filter(function (a) { return a.org_id === org.id && a.cena_sifra != null; }).length;
-      try { await nastaviSkupinoStranki(org.id, sifre); } catch (e) {}
-      var potem = (CLANI || []).filter(function (a) { return a.org_id === org.id && a.cena_sifra != null; }).length;
-      if (potem > prej) dodanih += (potem - prej);
-      obdelanih++;
+      if (!sifre.length) continue;
+      try { var r = await nastaviSkupinoStranki(org.id, sifre); dodanih += r.dodanih || 0; odstranjenih += r.odstranjenih || 0; obdelanih++; }
+      catch (e) { napake.push({ ime: org.name || '', e: e }); }
     }
-    logDodaj('Artikli', 'Urejeno', 'Uskladitev artiklov (' + obdelanih + ' strank, +' + dodanih + ' artiklov)');
-    toast(dodanih ? ('Usklajeno · dodanih ' + dodanih + ' artiklov.') : 'Vse stranke so že usklajene.');
+    await naloziClane(true);
+    logDodaj('Artikli', 'Urejeno', 'Uskladitev artiklov (' + sklonStrank(obdelanih) + ', dodano: ' + sklonArtiklov(dodanih) + ')');
+    toast(napake.length ? 'Ni usklajeno: ' + napake.map(function (x) { return x.ime; }).join(', ') + '. ' + napakaBesedilo(napake[0].e)
+      : dodanih || odstranjenih ? [dodanih ? 'Dodano: ' + sklonArtiklov(dodanih) : '', odstranjenih ? 'Odstranjeno: ' + sklonArtiklov(odstranjenih) : ''].filter(Boolean).join(' · ') : 'Vse stranke so že usklajene.');
     artRender();
   }
 
@@ -3649,50 +3907,55 @@
   var UCEN_LISTI = null, UCEN_DOG = null;
   var _ucSort = 'kg_desc';   // Evidenca kg: <stolpec>_<smer> — ime_az|ime_za|kg_desc|kg_asc|eur_desc|eur_asc
   var _ucDonutRange = '3m', _uc3dAnim = false, _kgVseMap = null, _ucDonutMonth = null, _uc3dTweenFromSegs = null;
-  var _ucLestEurSort = 'desc', _ucLestVse = false, LEST_N = 5, _ucEvVse = false, EV_N = 10; // promet po strankah: smer; vse stranke ali prvih pet
+  var _ucLestEurSort = 'desc', _ucLestVse = false, _ucEvVse = false, EV_N = 10; // promet po strankah: smer; vse stranke ali prvih pet
   // Prihodek po strankah za OBSEG diagrama (Mesec/3m/Vse) — ločeno od Evidence kg.
-  var _ucDonutFak = {}, _ucDonutEurTot = null, _ucDonutEurKg = null, _ucDonutEurKljuc = null, _ucDonutEurLoading = false;
+  // Velja le za obdobje v ključu (od|do); po novem branju podatkov je »star«: ostane viden, dokler ne pride svež. napaka = ključ obdobja, ki se ni izračunalo.
+  var _ucPr = { kljuc: null, fak: {}, tot: null, naKg: null, star: false, napaka: null }, _ucPrTece = null;
+  function ucPrometIma() { return _ucPr.kljuc === ucDonutObdobje().key; }
+  function ucPrometSme() { return arhSmeCene(); }   // znesek in €/kg: kdor vidi Fakture
   function ucDonutObdobje() {
     var r = _ucDonutRange;
     if (r === 'mesec') {
       var mk = _ucDonutMonth || danes10().slice(0, 7);
       var y = parseInt(mk.slice(0, 4), 10), m = parseInt(mk.slice(5, 7), 10);
       var last = new Date(y, m, 0).getDate();
-      return { od: mk + '-01', do: mk + '-' + ('0' + last).slice(-2), key: 'M' + mk };
+      return { od: mk + '-01', do: mk + '-' + ('0' + last).slice(-2), key: 'M|' + mk };
     }
-    if (r === 'vse') return { od: '2000-01-01', do: danes10(), key: 'V' };
+    if (r === 'vse') return { od: '2000-01-01', do: danes10(), key: 'V|' + danes10() };
     var d = new Date(), f = new Date(d.getFullYear(), d.getMonth() - 2, 1);
-    return { od: f.getFullYear() + '-' + ('0' + (f.getMonth() + 1)).slice(-2) + '-01', do: danes10(), key: '3M' };
+    return { od: f.getFullYear() + '-' + ('0' + (f.getMonth() + 1)).slice(-2) + '-01', do: danes10(), key: '3M|' + danes10() };
   }
   /* Vrstice lestvice €/kg po strankah — na osnovi OPRANEGA perila v obsegu diagrama.
      kg iz istega vira kot diagram (ucKgObseg), €/kg iz prihodka za isto obdobje. */
+  // Koliko strank pokaže zaprt seznam: pri 901–1099 px je legenda pod krogom, zato je kartica ob njem višja.
+  var _lestVisoka = window.matchMedia ? matchMedia('(min-width:901px) and (max-width:1099px)') : null;
+  function lestN() { return _lestVisoka && _lestVisoka.matches ? 8 : 5; }
+  if (_lestVisoka && _lestVisoka.addEventListener) _lestVisoka.addEventListener('change', function () { if (!_ucLestVse) ucLestOsvezi(); });
   function ucLestEurRows() {
-    var o = ucDonutObdobje(), ready = _ucDonutEurKljuc === o.key;
-    if (!ready) return NALAGANJE;
+    if (!ucPrometIma()) return _ucPr.napaka === ucDonutObdobje().key ? '<p class="u-sub" style="padding:10px 2px">Prometa ni bilo mogoče izračunati. <button type="button" class="link-btn" data-ucprznova>Poskusi znova</button></p>' : NALAGANJE;
     // Lestvica po SKUPNEM PRIHODKU (€) stranke; pod imenom kg in €/kg kot dodatek.
-    var arr = Object.keys(_ucDonutFak).map(function (id) {
-      var f = _ucDonutFak[id];
+    var arr = Object.keys(_ucPr.fak).map(function (id) {
+      var f = _ucPr.fak[id];
       return { id: id, ime: ORGIME[id] || '—', kg: f.kg, neto: f.neto, eur: (f.kg > 0 ? f.neto / f.kg : null) };
     }).filter(function (x) { return x.neto > 0 || x.kg > 0; });
-    if (!arr.length) return '<p class="u-sub" style="padding:10px 2px">Ni podatkov v izbranem obdobju.</p>';
+    if (!arr.length) return '<p class="u-sub" style="padding:10px 2px">Ni podatkov v izbranem obdobju</p>';
     arr.sort(function (a, b) { return _ucLestEurSort === 'asc' ? a.neto - b.neto : b.neto - a.neto; });
-    function eurKg(v) { return v == null ? '—' : (Math.round(v * 100) / 100).toFixed(2).replace('.', ',') + '\u00a0€/kg'; }
     var n = arr.length;
-    return (_ucLestVse ? arr : arr.slice(0, LEST_N)).map(function (o2, i) {
+    return (_ucLestVse ? arr : arr.slice(0, lestN())).map(function (o2, i) {
       return '<div class="uc-lest-row"><span class="uc-lest-rank">' + (_ucLestEurSort === 'asc' ? n - i : i + 1) + '.</span>' +
         '<span class="uc-lest-dan">' + escape_(o2.ime) + '</span>' +
-        '<span class="uc-lest-sub">' + fmtKg(o2.kg) + ' · ' + eurKg(o2.eur) + '</span>' +
         '<b class="uc-lest-v">' + cenaFmt(o2.neto) + '</b></div>';
     }).join('');
   }
-  function ucPrometTot() { return _ucDonutEurKljuc === ucDonutObdobje().key && _ucDonutEurTot != null ? stevilo(Math.round(_ucDonutEurTot)) + '\u00a0€' : '<span class="stat-dots">···</span>'; }
+  function ucPrometTot() { return ucPrometIma() ? stevilo(Math.round(_ucPr.tot)) + '\u00a0€' : _ucPr.napaka === ucDonutObdobje().key ? '—' : '<span class="stat-dots">···</span>'; }
   function ucLestSmer() {
-    var asc = _ucLestEurSort === 'asc', t = asc ? 'Najprej najmanjši' : 'Najprej največji';
-    return '<button type="button" class="cgrp-btn ghost tb-ikona" data-uclesteur title="' + t + '" aria-label="' + t + '"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + CS_SMER[asc ? '↑' : '↓'] + '</svg></button>';
+    var asc = _ucLestEurSort === 'asc';
+    return '<button type="button" class="uc-th on' + (asc ? ' gor' : '') + '" data-uclesteur aria-label="Vrstni red: ' + (asc ? 'najprej najmanjši' : 'najprej največji') + '">' + (asc ? 'Najmanjši' : 'Največji') +
+      '<svg class="uc-th-p" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg></button>';
   }
   function ucLestVec() {
-    var n = _ucDonutEurKljuc === ucDonutObdobje().key ? Object.keys(_ucDonutFak).filter(function (id) { return _ucDonutFak[id].neto > 0 || _ucDonutFak[id].kg > 0; }).length : 0;
-    return n > LEST_N ? '<button type="button" class="link-btn" data-uclestvec aria-expanded="' + _ucLestVse + '">' + (_ucLestVse ? 'Prvih ' + LEST_N : 'Vseh ' + stevilo(n)) + '</button>' : '';
+    var n = ucPrometIma() ? Object.keys(_ucPr.fak).filter(function (id) { return _ucPr.fak[id].neto > 0 || _ucPr.fak[id].kg > 0; }).length : 0;
+    return n > lestN() ? '<button type="button" class="link-btn" data-uclestvec aria-expanded="' + _ucLestVse + '">' + (_ucLestVse ? 'Prvih ' + lestN() : 'Vseh ' + stevilo(n)) + '</button>' : '';
   }
   // seznam prometa: nariši vrstice, smer in gumb (diagram ob njem ostane)
   function ucLestOsvezi() {
@@ -3704,18 +3967,18 @@
   }
   async function ucNaloziPrihodekObseg() {
     var o = ucDonutObdobje();
-    if (_ucDonutEurKljuc === o.key || _ucDonutEurLoading) return;
-    _ucDonutEurLoading = true;
-    var m = {}, tot = 0, tn = 0, tk = 0;
+    if (!ucPrometSme() || _ucPrTece === o.key || (_ucPr.kljuc === o.key && !_ucPr.star)) return;
+    _ucPrTece = o.key;
+    var nov = { kljuc: o.key, fak: {}, tot: 0, naKg: null, star: false, napaka: null }, kg = 0;
     try {
       var res = await fakZberi(o.od, o.do, null);
-      if (res && res.skupine) res.skupine.forEach(function (g) {
-        m[g.org_id] = { kg: g.kg || 0, neto: (g.neto != null ? g.neto : 0) };
-        tot += g.neto || 0; tn += g.neto || 0; tk += g.kg || 0;
-      });
-    } catch (e) {}
-    _ucDonutFak = m; _ucDonutEurTot = tot; _ucDonutEurKg = (tk > 0 ? tn / tk : null);
-    _ucDonutEurKljuc = o.key; _ucDonutEurLoading = false;
+      if (res.error) throw res.error;
+      res.skupine.forEach(function (g) { nov.fak[g.org_id] = { kg: g.kg || 0, neto: g.neto || 0 }; nov.tot += g.neto || 0; kg += g.kg || 0; });
+      nov.naKg = kg > 0 ? nov.tot / kg : null;
+    } catch (e) { nov = _ucPr.kljuc === o.key ? _ucPr : { kljuc: null, fak: {}, tot: null, naKg: null, star: false, napaka: o.key }; }
+    if (_ucPrTece === o.key) _ucPrTece = null;
+    if (ucDonutObdobje().key !== o.key) return;   // obdobje je bilo medtem zamenjano: svoj izračun že teče
+    _ucPr = nov;
     var box = $('ucList'), sec = $('sec-statistika');
     if (box && sec && !sec.classList.contains('hidden')) {
       ucLestOsvezi();
@@ -3724,10 +3987,10 @@
          prekinemo animacijo tortnega diagrama. */
       var cela = function (v) { return v != null ? cenaFmt(v) : '<span class="u-sub">—</span>'; };
       box.querySelectorAll('.uc-eur[data-org]').forEach(function (td) {
-        var f = m[td.getAttribute('data-org')];
-        td.innerHTML = cela(f && f.kg > 0 && f.neto != null ? f.neto / f.kg : null);
+        var f = nov.fak[td.getAttribute('data-org')];
+        td.innerHTML = cela(f && f.kg > 0 ? f.neto / f.kg : null);
       });
-      var tt = box.querySelector('.uc-eur-tot'); if (tt) tt.innerHTML = cela(_ucDonutEurKg);
+      var tt = box.querySelector('.uc-eur-tot'); if (tt) tt.innerHTML = cela(nov.naKg);
       strOsvezi();   // stroški: promet na kg in razlika
     }
   }
@@ -3741,14 +4004,17 @@
         .map(function (l) { return { id: l.id, org_id: l.org_id, doc_date: l.doc_date, weight_kg: l.weight_kg }; })
         .sort(function (a, b) { return a.doc_date < b.doc_date ? -1 : a.doc_date > b.doc_date ? 1 : (a.id < b.id ? -1 : a.id > b.id ? 1 : 0); });
     } else {
-      var rl = await vseVrstice(function (a, b) { return sb.from('delivery_notes').select('id,org_id,doc_date,weight_kg').is('deleted_at', null).gte('doc_date', meja).order('doc_date', { ascending: true }).range(a, b); });
-      UCEN_LISTI = (rl && rl.data) ? rl.data : [];
+      var rl = await vseVrstice(function (a, b) { return sb.from('delivery_notes').select('id,org_id,doc_date,weight_kg').is('deleted_at', null).gte('doc_date', meja).order('doc_date', { ascending: true }).order('id').range(a, b); });
+      if (rl.error) throw rl.error;
+      UCEN_LISTI = rl.data || [];
     }
-    var rd = await vseVrstice(function (a, b) { return sb.from('att_events').select('id,employee_id,ts,type').gte('ts', meja + 'T00:00:00Z').order('ts', { ascending: true }).range(a, b); });
-    UCEN_DOG = (rd && rd.data) ? rd.data : [];
+    var rd = await vseVrstice(function (a, b) { return sb.from('att_events').select('id,employee_id,ts,type').gte('ts', new Date(meja + 'T00:00:00').toISOString()).order('ts', { ascending: true }).order('id').range(a, b); });
+    if (rd.error) throw rd.error;
+    UCEN_DOG = rd.data || [];
+    _ucPr.star = true;   // tudi promet naj se izračuna znova (stari ostane viden)
     // Vsota kg po strankah za VES čas (za 3D krog »Vse«).
     try {
-      var vse = izListi ? LISTI : ((await vseVrstice(function (a, b) { return sb.from('delivery_notes').select('org_id,weight_kg').is('deleted_at', null).range(a, b); })).data || []);
+      var vse = izListi ? LISTI : ((await vseVrstice(function (a, b) { return sb.from('delivery_notes').select('org_id,weight_kg').is('deleted_at', null).order('id').range(a, b); })).data || []);
       var m = {}; vse.forEach(function (l) { if (l.org_id) m[l.org_id] = (m[l.org_id] || 0) + (parseFloat(l.weight_kg) || 0); });
       _kgVseMap = m;
     } catch (e) { _kgVseMap = null; }
@@ -3766,11 +4032,8 @@
     (UCEN_LISTI || []).forEach(function (l) { if (l.doc_date && l.doc_date.slice(0, 10) >= fk) m[l.org_id] = (m[l.org_id] || 0) + (parseFloat(l.weight_kg) || 0); });
     return m;
   }
-  function ucKgPoStranki(kljuc) {
-    var m = {};
-    (UCEN_LISTI || []).forEach(function (l) { if (l.doc_date && l.doc_date.slice(0, kljuc.length) === kljuc) m[l.org_id] = (m[l.org_id] || 0) + (parseFloat(l.weight_kg) || 0); });
-    return m;
-  }
+  // kg opranega perila med dnevoma (vključno)
+  function ucKgOd(od, doo) { return (UCEN_LISTI || []).reduce(function (s, l) { var d = (l.doc_date || '').slice(0, 10); return s + (d >= od && d <= doo ? parseFloat(l.weight_kg) || 0 : 0); }, 0); }
   // Napis obdobja, ki velja za CELO stran Statistika (izbirnik Mesec / 3 meseci / Vse).
   function ucObdobjeLbl() {
     if (_ucDonutRange === 'vse') return 'ves čas';
@@ -3788,9 +4051,9 @@
     var o = ucDonutObdobje();
     var mapK = ucKgObseg(_ucDonutRange) || {};
     var obKratko = _ucDonutRange === 'vse' ? 'vse' : (_ucDonutRange === 'mesec' ? (_ucDonutMonth || danes10().slice(0, 7)) : '3m');
-    var eurReady = _ucDonutEurKljuc === o.key;
+    var eurReady = ucPrometIma();
     var arr = Object.keys(mapK).map(function (id) {
-      var f = eurReady ? _ucDonutFak[id] : null;
+      var f = eurReady ? _ucPr.fak[id] : null;
       return {
         id: id, ime: ORGIME[id] || '—', kg: mapK[id],
         eur: (f && f.kg > 0 && f.neto != null) ? f.neto / f.kg : null
@@ -3810,20 +4073,11 @@
     var kgSkup = arr.reduce(function (s, x) { return s + x.kg; }, 0);
     return {
       arr: arr, kgSkup: kgSkup, eurReady: eurReady,
-      eurTot: (eurReady ? _ucDonutEurKg : null),
-      obLabel: _ucDonutRange === 'mesec' ? ucObdobjeLbl() : _ucDonutRange === 'vse' ? 'do ' + datum(o.do) : datum(o.od) + ' – ' + datum(o.do), obKratko: obKratko, ekljuc: o.key
+      eurTot: (eurReady ? _ucPr.naKg : null),
+      obLabel: _ucDonutRange === 'mesec' ? ucObdobjeLbl() : _ucDonutRange === 'vse' ? 'do ' + datum(o.do) : obdobje(o.od, o.do), obKratko: obKratko, ekljuc: o.key
     };
   }
-  function ucUreSek(kljuc) {
-    var byEmp = {};
-    (UCEN_DOG || []).forEach(function (d) { if (d.ts.slice(0, kljuc.length) === kljuc) (byEmp[d.employee_id] = byEmp[d.employee_id] || []).push(d); });
-    var sek = 0;
-    Object.keys(byEmp).forEach(function (eid) {
-      var evs = byEmp[eid].sort(function (a, b) { return a.ts < b.ts ? -1 : 1; }); var odprt = null;
-      evs.forEach(function (d) { if (d.type === 'in') { if (!odprt) odprt = d; } else if (d.type === 'out') { if (odprt) { sek += (new Date(d.ts) - new Date(odprt.ts)) / 1000; odprt = null; } } });
-    });
-    return sek;
-  }
+  function ucUreSek(kljuc) { return sekDela(UCEN_DOG || [], function (d) { return d.slice(0, kljuc.length) === kljuc; }); }
   // ── Stolpčni graf se ravna po izbirniku obdobja na vrhu strani ─────────
   // Gostota se prilagodi: mesec → dnevi, 3 meseci → tedni, vse → meseci.
   function _ucK(d) { return d.getFullYear() + '-' + ('0' + (d.getMonth() + 1)).slice(-2) + '-' + ('0' + d.getDate()).slice(-2); }
@@ -3873,15 +4127,11 @@
         var step = Math.max(1, Math.ceil((w + BARS_RAZMIK) / Math.max(colW, 1)));
         if (step === 1) return;
         if (sel === '.bars-val') {
-          var st = cols.map(function (c) { return c.querySelector('.bars-bar'); });
-          var v = st.map(function (b) { return parseFloat(b && b.style.getPropertyValue('--v')) || 0; });
-          var bw = st[0] ? st[0].offsetWidth : 0, vis = parseFloat(getComputedStyle(row).getPropertyValue('--bar-max')) || 64;
-          var sir = els.map(function (e) { return e.textContent.trim() ? _barsTxtW(e) : 0; }), kazani = [];
-          cols.map(function (c, i) { return i; }).sort(function (a, b) { return cols[b].classList.contains('zdaj') - cols[a].classList.contains('zdaj') || v[b] - v[a]; }).forEach(function (i) {
-            var ok = sir[i] > 0 && !kazani.some(function (j) { return Math.abs(i - j) * colW < (sir[i] + sir[j]) / 2 + BARS_RAZMIK; });
-            for (var d = 1; ok && d * colW - bw / 2 < sir[i] / 2 + 3; d++) if (Math.max(v[i - d] || 0, v[i + d] || 0) - v[i] > 2 / vis) ok = false;
-            if (ok) kazani.push(i); else els[i].style.visibility = 'hidden';
-          });
+          var v = cols.map(function (c) { var b = c.querySelector('.bars-bar'); return parseFloat(b && b.style.getPropertyValue('--v')) || 0; });
+          var naj = v.indexOf(Math.max.apply(null, v)), zdaj = cols.findIndex(function (c) { return c.classList.contains('zdaj'); });
+          if (zdaj < 0) zdaj = cols.length - 1;
+          var trk = naj !== zdaj && Math.abs(naj - zdaj) * colW < (_barsTxtW(els[naj]) + _barsTxtW(els[zdaj])) / 2 + BARS_RAZMIK;   // sosednja napisa: ostane tekoči
+          els.forEach(function (e, i) { if (i !== zdaj && (i !== naj || trk)) e.style.visibility = 'hidden'; });
           return;
         }
         // Zadnji stolpec je koristen (konec obdobja), a le če se ne zlepi s prejšnjim
@@ -3904,10 +4154,10 @@
       for (var i = 1; i <= dni; i++) { var k = mk + '-' + ('0' + i).slice(-2); rows.push({ key: k, lab: String(i), kg: 0, opis: datum(k) }); }
       rows.forEach(function (o) { idx[o.key] = o; });
       (UCEN_LISTI || []).forEach(function (l) { var kk = l.doc_date && l.doc_date.slice(0, 10); if (idx[kk]) idx[kk].kg += (parseFloat(l.weight_kg) || 0); });
-      naslov = 'Teža po dnevih (kg)'; zdaj = danes10();
+      naslov = 'Teža po dnevih'; zdaj = danes10();
     } else if (range === 'vse') {
       var kljuci = (UCEN_LISTI || []).map(function (l) { return l.doc_date ? l.doc_date.slice(0, 7) : null; }).filter(Boolean).sort();
-      if (!kljuci.length) return { rows: [], naslov: 'Teža po mesecih (kg)' };
+      if (!kljuci.length) return { rows: [], naslov: 'Teža po mesecih' };
       var kon = kljuci[kljuci.length - 1], cy = +kljuci[0].slice(0, 4), cm = +kljuci[0].slice(5, 7);
       while (cy * 12 + cm <= +kon.slice(0, 4) * 12 + +kon.slice(5, 7)) {
         var mk2 = cy + '-' + ('0' + cm).slice(-2);
@@ -3916,7 +4166,7 @@
       }
       rows.forEach(function (o) { idx[o.key] = o; });
       (UCEN_LISTI || []).forEach(function (l) { var km = l.doc_date && l.doc_date.slice(0, 7); if (idx[km]) idx[km].kg += (parseFloat(l.weight_kg) || 0); });
-      naslov = 'Teža po mesecih (kg)'; zdaj = danes10().slice(0, 7);
+      naslov = 'Teža po mesecih'; zdaj = danes10().slice(0, 7);
     } else {
       var d = new Date(), fl = new Date(d.getFullYear(), d.getMonth() - 2, 1);
       var st = new Date(fl); st.setDate(st.getDate() - ((st.getDay() + 6) % 7));
@@ -3928,7 +4178,7 @@
         var kd = l.doc_date && l.doc_date.slice(0, 10); if (!kd) return;
         for (var j = rows.length - 1; j >= 0; j--) { if (kd >= rows[j].key && kd <= rows[j].kon) { rows[j].kg += (parseFloat(l.weight_kg) || 0); break; } }
       });
-      naslov = 'Teža po tednih (kg)'; zdaj = rows.length ? rows[rows.length - 1].key : null;
+      naslov = 'Teža po tednih'; zdaj = rows.length ? rows[rows.length - 1].key : null;
     }
     return { rows: rows, naslov: naslov, zdaj: zdaj };
   }
@@ -3938,16 +4188,7 @@
     var d = new Date(), fl = new Date(d.getFullYear(), d.getMonth() - 2, 1);
     return ucUreSekOd(_ucK(fl));
   }
-  function ucUreSekOd(odKljuc) {
-    var byEmp = {};
-    (UCEN_DOG || []).forEach(function (d) { if (d.ts.slice(0, 10) >= odKljuc) (byEmp[d.employee_id] = byEmp[d.employee_id] || []).push(d); });
-    var sek = 0;
-    Object.keys(byEmp).forEach(function (eid) {
-      var evs = byEmp[eid].sort(function (a, b) { return a.ts < b.ts ? -1 : 1; }); var odprt = null;
-      evs.forEach(function (d) { if (d.type === 'in') { if (!odprt) odprt = d; } else if (d.type === 'out') { if (odprt) { sek += (new Date(d.ts) - new Date(odprt.ts)) / 1000; odprt = null; } } });
-    });
-    return sek;
-  }
+  function ucUreSekOd(odKljuc) { return sekDela(UCEN_DOG || [], function (d) { return d >= odKljuc; }); }
   function ucMesecIme(mk) { var p = mk.split('-'); var mes = ['januar', 'februar', 'marec', 'april', 'maj', 'junij', 'julij', 'avgust', 'september', 'oktober', 'november', 'december']; return (mes[parseInt(p[1], 10) - 1] || '') + ' ' + p[0]; }
   function fmtStevilo1(n) { return (Math.round((n || 0) * 10) / 10).toLocaleString('sl-SI', { minimumFractionDigits: 1, maximumFractionDigits: 1, useGrouping: 'always' }); }
   /* ══════════ DELEŽ KG PO STRANKAH — ploščat krog (prej 3D, ki je deleže popačil) ══════════
@@ -3973,7 +4214,7 @@
   }
   var _uc3dRAF = null;   // združljivost: ni več animacije po okvirjih
   function ucKrogHtml(d) {
-    if (!d.total) return '<p class="uc-krog-prazno">Ni podatkov za izbrano obdobje.</p>';
+    if (!d.total) return '<p class="uc-krog-prazno">Ni podatkov za izbrano obdobje</p>';
     var R = 78, C = 2 * Math.PI * R, rez = d.segs.length > 1 ? 2.4 : 0, off = 0, krogi = '';
     d.segs.forEach(function (sg, i) {
       var len = sg.kg / d.total * C, vid = Math.max(0.6, len - rez);
@@ -3989,16 +4230,16 @@
     return '<div class="uc-krog"><div class="uc-krog-g">' +
       '<svg class="uc-krog-svg" viewBox="0 0 200 200" role="img" aria-label="Delež kg po strankah"><defs><mask id="ucKrogMaska"><circle class="uc-krog-maska" cx="100" cy="100" r="' + R + '" style="stroke-dasharray:' + C.toFixed(2) + ';stroke-dashoffset:0"/></mask></defs>' +
       '<g mask="url(#ucKrogMaska)" transform="rotate(-90 100 100)">' + krogi + '</g></svg>' +
-      '<div class="uc-krog-sred" aria-live="polite"><b class="uc-krog-st">' + escape_(fmtKg(d.total)) + '</b><span class="uc-krog-op">skupaj</span></div></div>' +
+      '<div class="uc-krog-sred" aria-live="polite"><b class="uc-krog-st"></b><span class="uc-krog-op"></span></div></div>' +
       '<ol class="uc-krog-leg">' + vrste + '</ol></div>';
   }
   function ucKrogPovezi(stage, d, animiraj) {
     var root = stage.querySelector('.uc-krog'); if (!root) return;
-    var st = root.querySelector('.uc-krog-st'), op = root.querySelector('.uc-krog-op'), skupaj = fmtKg(d.total);
+    var st = root.querySelector('.uc-krog-st'), op = root.querySelector('.uc-krog-op');
     function poudari(i) {
       root.classList.toggle('hot', i != null);
       root.querySelectorAll('[data-i]').forEach(function (el) { el.classList.toggle('on', i != null && el.dataset.i === String(i)); });
-      if (i == null) { st.textContent = skupaj; op.textContent = 'skupaj'; return; }
+      if (i == null) { st.textContent = op.textContent = ''; return; }
       var sg = d.segs[+i]; st.textContent = Math.round(sg.kg / d.total * 100) + ' %'; op.textContent = sg.ime;
     }
     root.querySelectorAll('[data-i]').forEach(function (el) {
@@ -4056,24 +4297,30 @@
      Za isto obdobje kot ostala Statistika (Mesec / 3 meseci / Vse): stroški skupaj in na kg opranega perila,
      zraven promet na kg (brez DDV) in razlika; razčlenitev po vrstah s porabo na kg (l vode/kg, kWh/kg …).
      Gorivo se vzame iz razdelka Gorivo (brez DDV) — ne vpisuje se dvakrat. Vidi in vpisuje vodstvo (kot Gorivo). */
-  var STROSKI = null, _strNal = null;
+  var STROSKI = null, _strNal = null, _strNapaka = null;
   var STR_VRSTE = [['sredstva', 'Pralna sredstva', 'kg'], ['voda', 'Voda', 'm3'], ['elektrika', 'Elektrika', 'kwh'], ['plin', 'Plin', 'm3'],
     ['servis', 'Servis in vzdrževanje', ''], ['najemnina', 'Najemnina', ''], ['place', 'Plače', ''], ['drugo', 'Drugo', '']];
   var STR_ENOTE = { l: 'l', kg: 'kg', m3: 'm³', kwh: 'kWh' };
   function strVrsta(v) { var x = STR_VRSTE.filter(function (r) { return r[0] === v; })[0]; return x ? x[1] : v; }
   function strSme() { return JE_SUPER(); }   // enako kot app.sme_gorivo
-  function eurNaKg(v) { return (Number(v) || 0).toLocaleString('sl-SI', { minimumFractionDigits: 3, maximumFractionDigits: 3 }) + '\u00a0€/kg'; }
+  function eurNaKg(v) { return (Number(v) || 0).toLocaleString('sl-SI', { minimumFractionDigits: 3, maximumFractionDigits: 3 }) + '\u00a0€'; }
   function strNalozi() {
     if (!strSme()) return Promise.resolve(null);
     if (_strNal) return _strNal;
     _strNal = (async function () {
-      var r = await sb.from('stroski').select('id,datum,vrsta,opis,znesek,kolicina,enota,avtor').is('deleted_at', null).order('datum', { ascending: false }).limit(5000);
+      var gorP = sme('gorivo', 'r') ? naloziGorivo().then(null, function () {}) : null;   // brez goriva so stroški vseeno uporabni
+      var r = await sb.from('stroski').select('id,datum,vrsta,opis,znesek,kolicina,enota,avtor').is('deleted_at', null).order('datum', { ascending: false }).order('id').limit(5000);
       if (r.error) throw r.error;
       STROSKI = (r.data || []).map(function (x) { return Object.assign({}, x, { znesek: parseFloat(x.znesek) || 0, kolicina: x.kolicina == null ? null : parseFloat(x.kolicina) }); });
-      if (GORIVO === null && sme('gorivo', 'r')) { try { await naloziGorivo(); } catch (e) {} }
+      await gorP; _strNapaka = null;
       return STROSKI;
-    })().finally(function () { _strNal = null; });
+    })().catch(function (e) { if (STROSKI === null) _strNapaka = e; throw e; }).finally(function () { _strNal = null; });
     return _strNal;
+  }
+  // prvi dan, za katerega stroške poznamo: prej na kg ne pove ničesar (»Vse« bi delilo decembrske stroške z letom perila)
+  function strZacetek() {
+    var d = (STROSKI || []).concat(GORIVO || []).map(function (x) { return x.datum; }).filter(Boolean).sort()[0];
+    return d ? d.slice(0, 7) + '-01' : '';
   }
   // poraba na kg opranega perila (enota → prikaz)
   function strPoraba(kol, enota, kg) {
@@ -4087,7 +4334,8 @@
     var o = ucDonutObdobje(), vObd = function (d) { return d >= o.od && d <= o.do; };
     var glava = '<div class="pris-h"><h3 class="sec-h">Stroški</h3>' +
       '<span class="pris-hbtns"><button type="button" class="cgrp-btn uc-str-novo tb-ikona" title="Dodaj strošek" aria-label="Dodaj strošek">' + IKO_T_PLUS + '</button></span></div>';
-    if (STROSKI === null) return '<div class="pris-card uc-stroski">' + glava + NALAGANJE + '</div>';
+    if (STROSKI === null) return '<div class="pris-card uc-stroski">' + glava + (_strNapaka ? '<p class="u-sub uc-str-prazno">' + escape_(napakaKratko(_strNapaka)) + ' <button type="button" class="link-btn" data-strznova>Poskusi znova</button></p>' : NALAGANJE) + '</div>';
+    var zac = strZacetek(); if (zac > o.od) kg = ucKgOd(zac, o.do);
     var vnosi = STROSKI.filter(function (x) { return vObd(x.datum); });
     var po = {};
     vnosi.forEach(function (x) {
@@ -4098,13 +4346,12 @@
     var gor = (GORIVO || []).filter(function (x) { return vObd(x.datum); });
     if (gor.length) po.gorivo = { ime: 'Gorivo', eur: gor.reduce(function (s, x) { return s + gorNeto(x.znesek, x.ddv); }, 0), kol: { l: gor.reduce(function (s, x) { return s + (x.litri || 0); }, 0) }, n: gor.length, iz: 'Gorivo' };
     var skupaj = Object.keys(po).reduce(function (s, k) { return s + po[k].eur; }, 0);
-    var promet = (_ucDonutEurKljuc === o.key && _ucDonutEurKg != null) ? _ucDonutEurKg : null;
+    var promet = ucPrometIma() ? _ucPr.naKg : null;
     var naKg = kg > 0 ? skupaj / kg : null;
     var povz = skupaj > 0
-      ? '<div class="uc-str-povz"><p class="uc-str-glavno"><b>' + (naKg != null ? eurNaKg(naKg) : '—') + '</b> stroškov na kg opranega perila</p>' +
-        '<p class="uc-str-prim">' + [cenaFmt(skupaj) + ' brez DDV za ' + fmtKg(kg),
-          promet != null ? 'promet ' + eurNaKg(promet) : '',
-          promet != null && naKg != null ? 'razlika <b class="' + (promet - naKg < 0 ? 'uc-str-minus' : '') + '">' + eurNaKg(promet - naKg) + '</b>' : ''].filter(Boolean).join(' · ') + '</p></div>'
+      ? '<div class="stat-grid uc-str-povz">' + [['Stroški brez DDV', stevilo(Math.round(skupaj)) + '\u00a0€'], ['Stroški na kg', naKg != null ? eurNaKg(naKg) : '—'],
+          ['Promet na kg', promet != null ? eurNaKg(promet) : ucPrometIma() || _ucPr.napaka === o.key ? '—' : '<span class="stat-dots">···</span>'], ['Razlika na kg', promet != null && naKg != null ? eurNaKg(promet - naKg) : '—', promet != null && naKg != null && promet < naKg]]
+          .map(function (x) { return '<div class="stat"><div class="stat-num' + (x[2] ? ' uc-str-minus' : '') + '">' + x[1] + '</div><div class="stat-lab">' + x[0] + '</div></div>'; }).join('') + '</div>'
       : '';
     var vrste = Object.keys(po).sort(function (a, b) { return po[b].eur - po[a].eur; });
     var tbl = vrste.length ? '<div class="gor-scroll"><table class="pris-tbl uc-str-tbl"><thead><tr><th>Vrsta</th><th>Znesek</th><th>€/kg</th><th class="uc-str-por">Poraba</th></tr></thead><tbody>' +
@@ -4117,12 +4364,13 @@
         return '<tr class="uc-str-vrst" data-str="' + escape_(x.id) + '" tabindex="0"><td>' + escape_(datum(x.datum)) + '</td><td>' + escape_(strVrsta(x.vrsta)) + (x.opis ? ' <span class="u-sub">· ' + escape_(x.opis) + '</span>' : '') + '</td>' +
           '<td class="pris-ure">' + cenaFmt(x.znesek) + '</td><td class="uc-str-por">' + escape_(x.kolicina && x.enota ? strPoraba(x.kolicina, x.enota, 0) : '') + '</td></tr>';
       }).join('') + '</tbody></table></div></details>' : '';
-    var prazno = !vrste.length ? '<p class="u-sub uc-str-prazno">V tem obdobju ni vnesenih stroškov.</p>' : '';
+    var prazno = !vrste.length ? '<p class="u-sub uc-str-prazno">V tem obdobju ni vnesenih stroškov</p>' : '';
     return '<div class="pris-card uc-stroski">' + glava + povz + tbl + prazno + seznam + '</div>';
   }
   function strVezi(box) {
     var k = box.querySelector('.uc-stroski'); if (!k) return;
     var gor = k.querySelector('.uc-str-gor'); if (gor) gor.addEventListener('click', function () { pojdi('gorivo'); });
+    var zn = k.querySelector('[data-strznova]'); if (zn) zn.addEventListener('click', function () { _strNapaka = null; strOsvezi(); strNalozi().then(strOsvezi, strOsvezi); });
     var n = k.querySelector('.uc-str-novo'); if (n) n.addEventListener('click', function () { strObrazec(null); });
     k.querySelectorAll('[data-str]').forEach(function (tr) {
       var odpri = function () { var x = (STROSKI || []).filter(function (s) { return s.id === tr.dataset.str; })[0]; if (x) strObrazec(x); };
@@ -4146,38 +4394,35 @@
     back.innerHTML = '<div class="sc-modal str-modal" role="dialog" aria-modal="true"><h4>' + (nov ? 'Nov strošek' : 'Uredi strošek') + '</h4><div class="ur-form">' +
       '<label class="ur-f"><span>Vrsta</span><select data-vrsta>' + vrstaOpc + '</select></label>' +
       '<div class="ur-grid nl-2"><label class="ur-f"><span>Datum</span><input type="date" data-datum value="' + escape_(nov ? danes10() : rec.datum) + '"></label>' +
-      '<label class="ur-f"><span>Znesek brez DDV (€)</span><input type="number" step="0.01" min="0" inputmode="decimal" data-znesek value="' + (nov ? '' : rec.znesek) + '"></label></div>' +
-      '<div class="ur-grid nl-2"><label class="ur-f"><span>Količina</span><input type="number" step="0.001" min="0" inputmode="decimal" data-kolicina value="' + (nov || rec.kolicina == null ? '' : rec.kolicina) + '"></label>' +
+      '<label class="ur-f"><span>Znesek brez DDV (€)</span><input type="text" inputmode="decimal" autocomplete="off" data-znesek value="' + (nov ? '' : vnosZapis(rec.znesek, 2)) + '"></label></div>' +
+      '<div class="ur-grid nl-2"><label class="ur-f"><span>Količina</span><input type="text" inputmode="decimal" autocomplete="off" data-kolicina value="' + (nov ? '' : vnosZapis(rec.kolicina)) + '"></label>' +
       '<label class="ur-f"><span>Enota</span><select data-enota>' + enotaOpc(nov ? 'kg' : rec.enota) + '</select></label></div>' +
       '<label class="ur-f"><span>Opis</span><input type="text" data-opis maxlength="200" value="' + escape_(nov ? '' : rec.opis || '') + '"></label>' +
       '<p class="u-sub ur-msg" data-msg role="status" aria-live="polite"></p></div>' +
       '<div class="sc-modal-acts">' + (nov ? '' : '<button type="button" class="sc-modal-btn danger" data-brisi>Izbriši</button>') +
-      '<button type="button" class="sc-modal-btn ghost" data-no>Prekliči</button><button type="button" class="sc-modal-btn primary" data-yes>Shrani</button></div></div>';
-    document.body.appendChild(back); _modalA11y(back); requestAnimationFrame(function () { back.classList.add('show'); });
-    var g = function (s) { return back.querySelector(s); }, done = false;
-    function zapri() { if (done) return; done = true; back.classList.remove('show'); document.removeEventListener('keydown', onk, true); setTimeout(function () { back.remove(); }, 180); _modalVrniFokus(); }
-    var koncaj = zapri;
-    function onk(e) { if (e.key === 'Escape' && document.querySelectorAll('.sc-modal-back.show').length < 2) { e.stopPropagation(); koncaj(); } }
-    document.addEventListener('keydown', onk, true);
-    back.addEventListener('click', function (e) { if (e.target === back) koncaj(); });
-    g('[data-no]').addEventListener('click', function () { koncaj(); });
+      '<button type="button" class="sc-modal-btn ghost" data-no>Prekliči</button><button type="button" class="sc-modal-btn primary" data-yes>' + (nov ? 'Dodaj' : 'Shrani') + '</button></div></div>';
+    var zapri = obrazecOkno(back), g = function (s) { return back.querySelector(s); };
     // privzeta enota po vrsti (voda m³, elektrika kWh …), dokler je uporabnik ne izbere sam
     var enotaRocno = !nov;
     g('[data-enota]').addEventListener('change', function () { enotaRocno = true; });
     g('[data-vrsta]').addEventListener('change', function () { if (enotaRocno) return; var v = STR_VRSTE.filter(function (r) { return r[0] === g('[data-vrsta]').value; })[0]; g('[data-enota]').value = v ? v[2] : ''; });
     if (nov) g('[data-vrsta]').dispatchEvent(new Event('change'));
-    koncaj = modalVaruj(back, zapri);
+    back._koncaj = modalVaruj(back, zapri);
     g('[data-yes]').addEventListener('click', async function () {
-      var btn = this, msg = g('[data-msg]'), zn = parseFloat(String(g('[data-znesek]').value).replace(',', '.'));
-      if (!(zn >= 0) || g('[data-znesek]').value === '') { napakaObr(msg, 'Vpiši znesek.', g('[data-znesek]')); return; }
-      var kol = parseFloat(String(g('[data-kolicina]').value).replace(',', '.'));
-      var zapis = { datum: g('[data-datum]').value || danes10(), vrsta: g('[data-vrsta]').value, znesek: Math.round(zn * 100) / 100,
+      var btn = this, msg = g('[data-msg]'), zn = vnosStevilo(g('[data-znesek]').value);
+      if (zn == null || !(zn >= 0)) { napakaObr(msg, 'Vpiši znesek.', g('[data-znesek]')); return; }
+      var kol = vnosStevilo(g('[data-kolicina]').value);
+      if (kol != null && !(kol >= 0)) { napakaObr(msg, 'Količina ni veljavna.', g('[data-kolicina]')); return; }
+      var dat = g('[data-datum]').value;
+      if (!dat) { napakaObr(msg, 'Vpiši datum.', g('[data-datum]')); return; }
+      if (dat > danes10()) { napakaObr(msg, 'Datum je v prihodnosti.', g('[data-datum]')); return; }
+      var zapis = { datum: dat, vrsta: g('[data-vrsta]').value, znesek: Math.round(zn * 100) / 100,
         kolicina: kol > 0 ? kol : null, enota: kol > 0 ? (g('[data-enota]').value || null) : null, opis: g('[data-opis]').value.trim() || null };
       btn.disabled = true; btn.classList.add('nalaga');
-      var r = nov ? await sb.from('stroski').insert(Object.assign({ avtor: JAZIME || null }, zapis)).select('id').single() : await sb.from('stroski').update(zapis).eq('id', rec.id);
+      var r = nov ? await sb.from('stroski').upsert(Object.assign({ id: back._id = back._id || novUuid(), avtor: JAZIME || null }, zapis), { onConflict: 'id' }) : await sb.from('stroski').update(zapis).eq('id', rec.id);
       if (r.error) { napakaObr(msg, napakaBesedilo(r.error)); btn.disabled = false; btn.classList.remove('nalaga'); return; }
       logDodaj('Statistika', nov ? 'Strošek dodan' : 'Strošek urejen', strVrsta(zapis.vrsta) + ' · ' + datum(zapis.datum) + ' · ' + cenaFmt(zapis.znesek));
-      zapri();
+      zapri(); toast(nov ? 'Strošek je dodan' : 'Strošek je shranjen');
       try { await strNalozi(); } catch (e) {}
       strOsvezi();
     });
@@ -4208,7 +4453,9 @@
       try {
         var prej = ucOdtis(), prejSegs = ucDonutSegs(_ucDonutRange);
         await ucNalozi();
-        if (gen !== _ucGen || ucOdtis() === prej) return;
+        if (gen !== _ucGen) return;
+        if (strSme()) strNalozi().then(strOsvezi, function () {});
+        if (ucOdtis() === prej) { ucNaloziPrihodekObseg(); return; }
         // spremembe pokaži šele po koncu animacije; diagram se le preoblikuje (brez ponovne animacije)
         ucPoAnimaciji(function () {
           if (gen !== _ucGen) return;
@@ -4229,20 +4476,21 @@
       _uc3dAnim = !prefetch;   // med prednalaganjem (skrito) NE animiramo; animira se šele ob odprtju
       ucRender();
       box.dataset.loaded = '1';
-    } catch (e) { if (!box.dataset.loaded) box.innerHTML = '<div class="uc-card"><p class="u-sub">Napaka pri nalaganju: ' + escape_(e && e.message ? e.message : e) + '</p></div>'; }
+    } catch (e) { if (!box.dataset.loaded) napakaZnova(box, e, function () { risiUcinek(); }); }
   }
   // En sam izbirnik obdobja za celo stran. Izriše se enkrat (ob menjavi obdobja se le označi), mesec stoji levo od njega, da gumbi ostanejo na mestu.
   function ucObdRisi() {
     var h = $('ucObd'); if (!h) return;
     var menjaj = function (f) { _uc3dTweenFromSegs = ucDonutSegs(_ucDonutRange); f(); _uc3dAnim = false; ucRender(); };
-    if (!h.firstChild) {
+    if (h._za !== danes10().slice(0, 7)) {   // enkrat (in znova v novem mesecu)
+      h._za = danes10().slice(0, 7);
       h.innerHTML = '<span class="pris-tabs" role="group" aria-label="Obdobje">' + [['mesec', 'Mesec'], ['3m', '3 meseci'], ['vse', 'Vse']].map(function (o) { return '<button type="button" class="pris-tab" data-ucrange="' + o[0] + '">' + o[1] + '</button>'; }).join('') + '</span>' +
-        '<input type="month" id="ucDonutMesec" class="uc-d3-month" aria-label="Mesec" hidden>';
+        '<span class="uc-d3-month" hidden>' + mesecPolje('id="ucDonutMesec" aria-label="Mesec"', _ucDonutMonth || h._za, h._za) + '</span>';
       h.querySelectorAll('[data-ucrange]').forEach(function (b) { b.addEventListener('click', function () { if (_ucDonutRange !== b.dataset.ucrange) menjaj(function () { _ucDonutRange = b.dataset.ucrange; }); }); });
       $('ucDonutMesec').addEventListener('change', function () { var v = this.value; if (v) menjaj(function () { _ucDonutMonth = v; }); });
     }
     h.querySelectorAll('[data-ucrange]').forEach(function (b) { var on = b.dataset.ucrange === _ucDonutRange; b.classList.toggle('on', on); b.setAttribute('aria-pressed', on); });
-    var m = $('ucDonutMesec'); m.hidden = _ucDonutRange !== 'mesec';
+    var m = $('ucDonutMesec'); m.closest('.uc-d3-month').hidden = _ucDonutRange !== 'mesec';
     if (_ucDonutMonth && m.value !== _ucDonutMonth) m.value = _ucDonutMonth;
   }
   function ucRender() {
@@ -4252,20 +4500,23 @@
     var mapMon = ucKgObseg(_ucDonutRange) || {};
     var kgMon = Object.keys(mapMon).reduce(function (s, k) { return s + mapMon[k]; }, 0);
     var ureMon = ucUreSekObseg(_ucDonutRange) / 3600;
-    var kgh = ureMon > 0 ? kgMon / ureMon : 0;
+    // ure in teža na uro: le od dneva, ko se je začela beležiti prisotnost (oznaka to pove); pred njim jih ni
+    var obdM = ucDonutObdobje(), prviDan = UCEN_DOG && UCEN_DOG.length ? danLocal(UCEN_DOG[0].ts) : '';
+    var imaUre = sme('prisotnost') && prviDan && prviDan <= obdM.do, ureOd = prviDan > obdM.od ? ' od ' + datum(prviDan).replace(' ' + new Date().getFullYear(), '') : '';
+    var kgh = ureMon > 0 ? (prviDan > obdM.od ? ucKgOd(prviDan, obdM.do) : kgMon) / ureMon : 0, cene = ucPrometSme();
     var ser = ucSerija(_ucDonutRange);
-    var naj = Math.max.apply(null, ser.rows.map(function (o) { return o.kg; }).concat([1]));
+    var naj = Math.max.apply(null, ser.rows.map(function (o) { return o.kg; }).concat([1])), vTonah = naj >= 1000;
 
     ucObdRisi();
     // Povzetek obdobja: iste ploščice in stolpci kot kartica meseca na Domov.
     var stat = function (oznaka, v, razred) { return '<div class="stat"><div class="stat-num' + (razred ? ' ' + razred : '') + '">' + v + '</div><div class="stat-lab">' + oznaka + '</div></div>'; };
     var obd = ucObdobjeLbl();
     var cardPovz = '<div class="dom-kart uc-povz"><div class="stat-grid"><div class="dom-kart-h">' + escape_(obd.charAt(0).toUpperCase() + obd.slice(1)) + '</div>' +
-      stat('Teža', escape_(fmtKg(kgMon))) + stat('Promet brez DDV', ucPrometTot(), 'uc-promet') + stat('Delovne ure', stevilo(Math.round(ureMon))) + stat('Teža na uro', kgh ? fmtStevilo1(kgh) + '\u00a0kg' : '—') + '</div>' +
-      (ser.rows.length ? '<div class="bars"><h3 class="sec-h">' + escape_(ser.naslov) + '</h3><div class="bars-row">' +
+      stat('Teža', escape_(fmtKg(kgMon))) + (cene ? stat('Promet brez DDV', ucPrometTot(), 'uc-promet') : '') + (imaUre ? stat('Delovne ure' + ureOd, stevilo(Math.round(ureMon))) + (kgh ? stat('Teža na uro' + ureOd, fmtStevilo1(kgh) + '\u00a0kg') : '') : '') + '</div>' +
+      (ser.rows.length ? '<div class="bars"><h3 class="sec-h">' + escape_(ser.naslov) + (vTonah ? ' (t)' : ' (kg)') + '</h3><div class="bars-row">' +
         ser.rows.map(function (o) {
           return '<div class="bars-col' + (o.key === ser.zdaj ? ' zdaj' : '') + '" title="' + escape_(o.opis + ' · ' + fmtKg(o.kg)) + '">' +
-            '<span class="bars-val">' + (o.kg ? stevilo(Math.round(o.kg)) : '&nbsp;') + '</span>' +
+            '<span class="bars-val">' + (o.kg ? (vTonah ? (o.kg / 1000).toFixed(2).replace('.', ',') : stevilo(Math.round(o.kg))) : '&nbsp;') + '</span>' +
             '<div class="bars-bar" style="--v:' + (o.kg / naj).toFixed(4) + '"></div>' +
             '<span class="bars-lab">' + escape_(o.lab) + '</span></div>';
         }).join('') + '</div></div>' : '') + '</div>';
@@ -4274,13 +4525,13 @@
       '<div class="uc-d3-stage uc-krog-oder"></div></div>';
     var cardLestEur = '<div class="uc-card uc-lest-card uc-lest-eur"><div class="uc-lest-h"><h3 class="sec-h">Promet po strankah <span class="u-sub">brez DDV</span></h3>' + ucLestSmer() + '</div>' +
       '<div class="uc-lest-list uc-lest-eur-list">' + ucLestEurRows() + '</div><div class="uc-lest-foot">' + ucLestVec() + '</div></div>';
-    var top = cardPovz + '<div class="uc-donut-row' + (_ucLestVse ? ' odprto' : '') + '">' + cardDonut + cardLestEur + '</div>';
+    var top = cardPovz + '<div class="uc-donut-row' + (_ucLestVse ? ' odprto' : '') + (cene ? '' : ' ena') + '">' + cardDonut + (cene ? cardLestEur : '') + '</div>';
 
     var d = ucEvidencaData();
     var eurReady = d.eurReady;
     function eurCela(v) { return !eurReady ? '<span class="u-sub">…</span>' : (v != null ? cenaFmt(v) : '<span class="u-sub">—</span>'); }
-    var rows = (_ucEvVse ? d.arr : d.arr.slice(0, EV_N)).map(function (x) { return '<tr><td>' + escape_(x.ime) + '</td><td class="pris-ure">' + fmtKg(x.kg) + '</td><td class="pris-ure uc-eur" data-org="' + escape_(x.id) + '">' + eurCela(x.eur) + '</td></tr>'; }).join('') +
-      (d.arr.length > EV_N ? '<tr class="uc-ev-vec"><td colspan="3"><button type="button" class="link-btn" data-ucevvec aria-expanded="' + _ucEvVse + '">' + (_ucEvVse ? 'Prvih ' + EV_N : 'Vseh ' + stevilo(d.arr.length)) + '</button></td></tr>' : '');
+    var rows = (_ucEvVse ? d.arr : d.arr.slice(0, EV_N)).map(function (x) { return '<tr><td>' + escape_(x.ime) + '</td><td class="pris-ure">' + fmtKg(x.kg) + '</td>' + (cene ? '<td class="pris-ure uc-eur" data-org="' + escape_(x.id) + '">' + eurCela(x.eur) + '</td>' : '') + '</tr>'; }).join('') +
+      (d.arr.length > EV_N ? '<tr class="uc-ev-vec"><td colspan="' + (cene ? 3 : 2) + '"><button type="button" class="link-btn" data-ucevvec aria-expanded="' + _ucEvVse + '">' + (_ucEvVse ? 'Prvih ' + EV_N : 'Vseh ' + stevilo(d.arr.length)) + '</button></td></tr>' : '');
     // Razvrščanje s klikom na naslov stolpca: prvi klik izbere stolpec, vsak naslednji
     // obrne smer. Puščico rišemo s tisto ikono, ki jo uporabljajo spustni meniji —
     // znaka ↓/↑ sta v tej pisavi višja od besedila in sedita pod črkovno črto.
@@ -4295,10 +4546,10 @@
         '</button></th>';
     }
     var tbl = '<table class="pris-tbl uc-ev-tbl"><thead><tr>' +
-      thRazvrsti('ime', 'Stranka', 'az') + thRazvrsti('kg', 'Teža', 'desc') + thRazvrsti('eur', '€/kg', 'desc') +
+      thRazvrsti('ime', 'Stranka', 'az') + thRazvrsti('kg', 'Teža', 'desc') + (cene ? thRazvrsti('eur', '€/kg', 'desc') : '') +
       '</tr></thead><tbody>' +
-      (rows || '<tr><td colspan="3" class="u-sub">Ni podatkov v izbranem obdobju.</td></tr>') + '</tbody>' +
-      (rows ? '<tfoot><tr><td>Skupaj</td><td class="pris-ure">' + fmtKg(d.kgSkup) + '</td><td class="pris-ure uc-eur uc-eur-tot">' + eurCela(d.eurTot) + '</td></tr></tfoot>' : '') + '</table>';
+      (rows || '<tr><td colspan="3" class="u-sub">Ni podatkov v izbranem obdobju</td></tr>') + '</tbody>' +
+      (rows ? '<tfoot><tr><td>Skupaj</td><td class="pris-ure">' + fmtKg(d.kgSkup) + '</td>' + (cene ? '<td class="pris-ure uc-eur uc-eur-tot">' + eurCela(d.eurTot) + '</td>' : '') + '</tr></tfoot>' : '') + '</table>';
     var ev = '<div class="pris-card"><div class="pris-h">' +
       '<h3 class="sec-h">Evidenca kg</h3>' +
       '<span class="pris-hbtns"><button type="button" class="cgrp-btn ghost uc-izvoz">Izvozi</button></span></div>' +
@@ -4307,7 +4558,7 @@
     _strKgObd = kgMon;
     box.innerHTML = top + ev + strHtml(kgMon);
     strVezi(box);
-    if (STROSKI === null && strSme()) strNalozi().then(strOsvezi, function () {});
+    if (STROSKI === null && !_strNapaka && strSme()) strNalozi().then(strOsvezi, strOsvezi);
     // Napisi se redčijo po dejanski širini — šele ko je vsebina v dokumentu.
     try { ucBarsFit(box); } catch (e) {}
     var _svg3d = box.querySelector('.uc-krog-oder');
@@ -4318,7 +4569,8 @@
     _uc3dAnim = false;
     { var _le = box.querySelector('.uc-lest-eur'); if (_le) _le.addEventListener('click', function (e) {
       var g = e.target.closest('button'); if (!g) return;
-      if (g.hasAttribute('data-uclesteur')) { _ucLestEurSort = _ucLestEurSort === 'desc' ? 'asc' : 'desc'; ucLestOsvezi(); var f = _le.querySelector('[data-uclesteur]'); if (f) f.focus({ preventScroll: true }); }
+      if (g.hasAttribute('data-ucprznova')) { _ucPr.napaka = null; ucLestOsvezi(); ucNaloziPrihodekObseg(); }
+      else if (g.hasAttribute('data-uclesteur')) { _ucLestEurSort = _ucLestEurSort === 'desc' ? 'asc' : 'desc'; ucLestOsvezi(); var f = _le.querySelector('[data-uclesteur]'); if (f) f.focus({ preventScroll: true }); }
       else if (g.hasAttribute('data-uclestvec')) { _ucLestVse = !_ucLestVse; ucLestOsvezi(); if (!_ucLestVse) { var r = _le.getBoundingClientRect(); if (r.top < 0) _le.scrollIntoView({ block: 'nearest' }); } }
     }); }
     { var ev2 = box.querySelector('[data-ucevvec]'); if (ev2) ev2.addEventListener('click', function () {
@@ -4354,22 +4606,24 @@
   function ucKgFileBase(d) { return 'evidenca_kg_' + (d.obKratko || 'obdobje').replace(/[^0-9A-Za-z-]/g, '_'); }
   // Predogled (HTML) — skupni slog dokumentov (glava z logotipom portala, tabela kot spremni list).
   function ucKgDocHtml(d) {
+    var cene = ucPrometSme();
     var rows = d.arr.map(function (x) {
-      return '<tr><td class="an">' + escape_(x.ime) + '</td><td class="r b">' + fmtKg(x.kg) + '</td><td class="r b">' + _ucEurStr(x.eur) + '</td></tr>';
+      return '<tr><td class="an">' + escape_(x.ime) + '</td><td class="r b">' + fmtKg(x.kg) + '</td>' + (cene ? '<td class="r b">' + _ucEurStr(x.eur) + '</td>' : '') + '</tr>';
     }).join('');
     return dokHtml('Evidenca kg ' + d.obLabel,
       '<div class="sc-box sc-num"><span>Evidenca kg</span><span class="sc-obd">' + escape_(d.obLabel) + '</span></div>' +
-      '<table class="sc-table"><thead><tr><th class="l">Stranka</th><th class="r">Teža</th><th class="r">&euro;/kg</th></tr></thead><tbody>' + rows + '</tbody>' +
-      '<tfoot><tr><td class="an">Skupaj</td><td class="r b">' + fmtKg(d.kgSkup) + '</td><td class="r b">' + _ucEurStr(d.eurTot) + '</td></tr></tfoot></table>');
+      '<table class="sc-table"><thead><tr><th class="l">Stranka</th><th class="r">Teža</th>' + (cene ? '<th class="r">&euro;/kg</th>' : '') + '</tr></thead><tbody>' + rows + '</tbody>' +
+      '<tfoot><tr><td class="an">Skupaj</td><td class="r b">' + fmtKg(d.kgSkup) + '</td>' + (cene ? '<td class="r b">' + _ucEurStr(d.eurTot) + '</td>' : '') + '</tr></tfoot></table>');
   }
   // Excel (.xlsx)
   function ucKgXlsx(d) {
     var B = function (t) { return { v: t, bold: true }; };
     var T = function (t) { return { v: t, s: 2 }; };
-    var rows = [[{ v: 'Evidenca kg — ' + d.obLabel, s: 2 }], [], [B('Stranka'), B('Teža (kg)'), B('€/kg')]];
-    d.arr.forEach(function (x) { rows.push([x.ime, { v: Math.round(x.kg * 100) / 100 }, x.eur != null ? { v: Math.round(x.eur * 100) / 100 } : '—']); });
+    var cene = ucPrometSme(), vr = function (v) { return cene ? v : v.slice(0, 2); };   // €/kg le, kdor vidi Fakture
+    var rows = [[{ v: 'Evidenca kg · ' + d.obLabel, s: 2 }], [], vr([B('Stranka'), B('Teža (kg)'), B('€/kg')])];
+    d.arr.forEach(function (x) { rows.push(vr([x.ime, { v: Math.round(x.kg * 100) / 100 }, x.eur != null ? { v: Math.round(x.eur * 100) / 100 } : '—'])); });
     rows.push([]);
-    rows.push([T('Skupaj'), { v: Math.round(d.kgSkup * 100) / 100, s: 2 }, d.eurTot != null ? { v: Math.round(d.eurTot * 100) / 100, s: 2 } : '—']);
+    rows.push(vr([T('Skupaj'), { v: Math.round(d.kgSkup * 100) / 100, s: 2 }, d.eurTot != null ? { v: Math.round(d.eurTot * 100) / 100, s: 2 } : '—']));
     prenesiXlsx(ucKgFileBase(d) + '.xlsx', [{ name: 'Evidenca kg', rows: rows }]);
     toast('Excel pripravljen.');
   }
@@ -4380,17 +4634,18 @@
     var M = DPDF.M, R = doc.W - M;
     var y = dpdfGlava(doc);
     y = dpdfNaslovOkvir(doc, y, 'Evidenca kg', d.obLabel);
-    var cKg = R - 6 - 110, cEur = R - 6;
-    var st = [{ t: 'Stranka', x: M + 6 }, { t: 'Teža', x: cKg, align: 'right' }, { t: '€/kg', x: cEur, align: 'right' }];
+    var cene = ucPrometSme(), vr = function (v) { return cene ? v : v.slice(0, 2); };
+    var cKg = R - 6 - (cene ? 110 : 0), cEur = R - 6;
+    var st = vr([{ t: 'Stranka', x: M + 6 }, { t: 'Teža', x: cKg, align: 'right' }, { t: '€/kg', x: cEur, align: 'right' }]);
     y += 4 * PT; y = dpdfTabGlava(doc, y, st);
     y = dpdfTabela(doc, y, st, d.arr.map(function (x) {
-      return [{ t: x.ime, x: M + 6, w: 600 }, { t: fmtKg(x.kg), x: cKg, align: 'right', w: 700 }, { t: _ucEurStr(x.eur), x: cEur, align: 'right', w: 700 }];
+      return vr([{ t: x.ime, x: M + 6, w: 600 }, { t: fmtKg(x.kg), x: cKg, align: 'right', w: 700 }, { t: _ucEurStr(x.eur), x: cEur, align: 'right', w: 700 }]);
     }), 30, 'Evidenca kg · ' + d.obLabel);
     doc.line(M, y + 0.56, R, y + 0.56, { width: 1.5 * PT, color: DPDF.INK });
     var osn = dpdfOsnova(y + 8 * PT, 10 * PT, 15 * PT);
     doc.text(M + 6, osn, 'Skupaj', { size: 10 * PT, bold: true, color: DPDF.INK });
     doc.text(cKg, osn, fmtKg(d.kgSkup), { size: 10 * PT, bold: true, align: 'right', color: DPDF.INK });
-    doc.text(cEur, osn, _ucEurStr(d.eurTot), { size: 10 * PT, bold: true, align: 'right', color: DPDF.INK });
+    if (cene) doc.text(cEur, osn, _ucEurStr(d.eurTot), { size: 10 * PT, bold: true, align: 'right', color: DPDF.INK });
     pdfIzhod(doc, ucKgFileBase(d) + '.pdf');
   }
 
@@ -4398,14 +4653,15 @@
   // Zagon (5.07): Domov se izriše že z listi zadnjih 45 dni (ena zahteva, ~300 listov), vsi ostali pridejo v ozadju
   // (LISTI_POLNI = obljuba polnega nalaganja; dokler teče, je LISTI_DELNI). Arhiv in Statistika počakata nanjo.
   var LISTI_DELNI = false, LISTI_POLNI = null, LISTI_ZADNJI_DNI = 45;
+  const LIST_STOLPCI = 'id,number,doc_date,total_pieces,weight_kg,org_id,issued_name,popravil,popravljeno_at,popravki,source,transport,potrjeno,legacy_id,opomba_avtor,opomba_at,opomba_stranka,opomba_evidenca';
   async function naloziListe(opt) {
     if (JE_ZAPOSLENI()) { LISTI = []; VSEHLISTOV = 0; LISTI_NAPAKA = false; return; }
     if (opt && opt.zadnji && (OSEBJE || MOJPROFIL.super_admin)) {
       const _mkZ = naloziManjkajoce();
       const od = isoLokalno(new Date(Date.now() - LISTI_ZADNJI_DNI * 864e5));
-      const rz = await sb.from('delivery_notes').select('id,number,doc_date,total_pieces,weight_kg,org_id,issued_name,popravil,popravljeno_at,popravki,source,transport,potrjeno,legacy_id,opomba,opomba_avtor,opomba_at,opomba_stranka,opomba_evidenca')
+      const rz = await sb.from('delivery_notes').select(LIST_STOLPCI)
         .is('deleted_at', null).gte('doc_date', od).order('doc_date', { ascending: false }).order('id', { ascending: false }).range(0, 999);
-      if (rz.error || (rz.data || []).length >= 1000) return naloziListe();   // stara shema ali nenavadno veliko listov: kar vse
+      if (rz.error || (rz.data || []).length >= 1000) return naloziListe();   // napaka ali nenavadno veliko listov: kar vse
       LISTI = rz.data || []; LISTI_NAPAKA = false; LISTI_DELNI = true; VSEHLISTOV = LISTI.length;
       await Promise.race([_mkZ, new Promise(ok => setTimeout(ok, 600))]);
       return;
@@ -4413,7 +4669,7 @@
     // Stranka bere prek pogleda brez internih stolpcev (66_listi_stranke.sql): interna
     // opomba, pisna opomba osebja in dnevnik popravkov ne pridejo v njen brskalnik.
     if (!OSEBJE && !MOJPROFIL.super_admin) {
-      const rs = await vseVrstice((od, do_) => sb.from('listi_stranke').select('id,number,doc_date,total_pieces,weight_kg,org_id,issued_name,popravil,popravljeno_at,source,transport,potrjeno,legacy_id,opomba_stranka').order('doc_date', { ascending: false }).order('id', { ascending: false }).range(od, do_));
+      const rs = await vseVrstice((od, do_) => sb.from('listi_stranke').select('id,number,doc_date,total_pieces,org_id,issued_name,popravljeno_at,source,transport,potrjeno,legacy_id,opomba_stranka').order('doc_date', { ascending: false }).order('id', { ascending: false }).range(od, do_));
       LISTI_NAPAKA = !!(rs && rs.error);
       LISTI = (rs && !rs.error && rs.data) ? rs.data : [];
       VSEHLISTOV = LISTI.length;
@@ -4423,23 +4679,12 @@
     const _mk = naloziManjkajoce();
     // Beri VSE liste po straneh (brez 1000-vrstičnega limita — mora delati še čez leta).
     // Stabilna paginacija: doc_date + id kot razločevalo.
-    const _kol = 'id,number,doc_date,total_pieces,weight_kg,org_id,issued_name,popravil,popravljeno_at,popravki,source,transport,potrjeno,legacy_id,opomba,opomba_avtor,opomba_at,opomba_stranka,opomba_evidenca';
-    let r = await vseVrstice((od, do_) => sb.from('delivery_notes').select(_kol).is('deleted_at', null).order('doc_date', { ascending: false }).order('id', { ascending: false }).range(od, do_));
-    // Rezerva: če stolpci za opombo/popravke še niso dodani, naloži brez njih.
-    if (r.error) {
-      r = await vseVrstice((od, do_) => sb.from('delivery_notes').select('id,number,doc_date,total_pieces,weight_kg,org_id,issued_name,popravil,popravljeno_at,source,transport,potrjeno,legacy_id').is('deleted_at', null).order('doc_date', { ascending: false }).order('id', { ascending: false }).range(od, do_));
-    }
-    // Rezerva 2: SAMO če stolpca deleted_at res ni (migracija 50 ni zagnana) → beri brez tega filtra.
-    // Prej je ta preklop sprožila katerakoli napaka — tudi izpad povezave — in brisanje je nato
-    // liste brisalo DOKONČNO (brez koša), čeprav je okno obljubljalo 30-dnevno obnovo.
-    if (r.error && /deleted_at/i.test(r.error.message || '') && /column|stolp|exist/i.test(r.error.message || '')) {
-      _softDelDN = false;
-      r = await vseVrstice((od, do_) => sb.from('delivery_notes').select('id,number,doc_date,total_pieces,weight_kg,org_id,issued_name,popravil,popravljeno_at,source,transport,potrjeno,legacy_id').order('doc_date', { ascending: false }).order('id', { ascending: false }).range(od, do_));
-    }
+    const r = await vseVrstice((od, do_) => sb.from('delivery_notes').select(LIST_STOLPCI).is('deleted_at', null).order('doc_date', { ascending: false }).order('id', { ascending: false }).range(od, do_));
     LISTI_NAPAKA = !!(r && r.error);
     LISTI = (r && !r.error && r.data) ? r.data : [];
     LISTI_DELNI = false;
     VSEHLISTOV = LISTI.length;   // naloženi so vsi (prej še ena zahteva samo za štetje)
+    if (LISTI.some(l => l.org_id && !ORGVSE[l.org_id])) await naloziOrge();   // stranka je dodana medtem (tablica, sodelavec)
     await Promise.race([_mk, new Promise(ok => setTimeout(ok, 1500))]);   // počasen odgovor le pozneje posodobi stanje na Domovu
     // Zberi liste s starim zapisom (postavka brez povezave na artikel → article_id IS NULL)
     // Pregled CELE tabele postavk je daleč najdražja poizvedba ob prijavi, rabimo
@@ -4455,7 +4700,7 @@
     _starP = (async function () {
       try {
         const rs = await vseVrstice((od, do_) =>
-          sb.from('delivery_note_items').select('note_id').is('article_id', null).range(od, do_));
+          sb.from('delivery_note_items').select('note_id').is('article_id', null).order('id').range(od, do_));
         if (rs && rs.error) throw rs.error;
         const set = new Set();
         (rs && rs.data ? rs.data : []).forEach(r => { if (r && r.note_id) set.add(r.note_id); });
@@ -4517,17 +4762,14 @@
   }
   // Oddelane ure (tekoči mesec) — iz att_events; par in/out po zaposlenih.
   async function _domUreSek() {
-    var mk = danes10().slice(0, 7), evs;
-    if (UCEN_DOG) { evs = UCEN_DOG.filter(function (d) { return d.ts && d.ts.slice(0, 7) === mk; }); }
-    else { var r = await deli('ure|' + mk, function () { return vseVrstice(function (a, b) { return sb.from('att_events').select('employee_id,ts,type').gte('ts', mk + '-01T00:00:00Z').order('ts', { ascending: true }).order('id', { ascending: true }).range(a, b); }); }); evs = (r && r.data) ? r.data : []; }
-    var byEmp = {}; evs.forEach(function (d) { (byEmp[d.employee_id] = byEmp[d.employee_id] || []).push(d); });
-    var sek = 0;
-    Object.keys(byEmp).forEach(function (eid) { var a = byEmp[eid].sort(function (x, y) { return x.ts < y.ts ? -1 : 1; }); var odprt = null; a.forEach(function (d) { if (d.type === 'in') { if (!odprt) odprt = d; } else if (d.type === 'out') { if (odprt) { sek += (new Date(d.ts) - new Date(odprt.ts)) / 1000; odprt = null; } } }); });
-    return sek;
+    var mk = danes10().slice(0, 7);
+    var r = await deli('ure|' + mk, function () { return vseVrstice(function (a, b) { return sb.from('att_events').select('employee_id,ts,type').gte('ts', new Date(mk + '-01T00:00:00').toISOString()).order('ts', { ascending: true }).order('id', { ascending: true }).range(a, b); }); });
+    if (r.error) throw r.error;
+    return sekDela(r.data, function (d) { return d.slice(0, 7) === mk; });
   }
   async function _domUreFill() {
     var el = document.querySelector('#statGrid .stat-num[data-pending="ure"]'); if (!el) return;
-    var sek = 0; try { sek = await _domUreSek(); } catch (e) {}
+    var sek; try { sek = await _domUreSek(); } catch (e) { el.closest('.stat').remove(); return; }
     var ure = Math.round(sek / 3600), od = parseFloat(el.getAttribute('data-od'));
     if (!document.body.contains(el)) return;
     el.setAttribute('data-count', ure); el.setAttribute('data-fmt', 'int'); el.removeAttribute('data-pending'); el.removeAttribute('data-od');
@@ -4583,8 +4825,7 @@
     if (document.querySelector('.mk-modal')) return;
     var w = sme('arhiv', 'w');
     var back = document.createElement('div'); back.className = 'sc-modal-back';
-    back.innerHTML = '<div class="sc-modal mk-modal" role="dialog" aria-modal="true"><h4></h4><div class="mk-seznam"></div>' +
-      '<div class="sc-modal-acts"><button type="button" class="sc-modal-btn ghost" data-zapri>Zapri</button></div></div>';
+    back.innerHTML = '<div class="sc-modal mk-modal" role="dialog" aria-modal="true"><h4></h4><div class="mk-seznam"></div></div>';
     var sez = back.querySelector('.mk-seznam');
     var vrsta = function (x, meta, gumbi) {
       return '<div class="mk-vr"><div class="mk-st"><b>' + x.stevilka + '/' + x.leto + '</b>' + (meta ? '<span>' + escape_(meta) + '</span>' : '') + '</div>' + (w ? '<div class="mk-akc" data-k="' + x.leto + '/' + x.stevilka + '">' + gumbi + '</div>' : '') + '</div>';
@@ -4599,12 +4840,7 @@
         return vrsta(x, (x.oznacil ? x.oznacil + ' · ' : '') + (x.oznaceno ? datum(x.oznaceno.slice(0, 10)) : ''), '<button type="button" class="cgrp-btn ghost" data-vrni>Vrni</button>');
       }).join('');
     };
-    var done = false;
-    function zapri() {
-      if (done) return; done = true; _mkRisi = null; back.classList.remove('show'); document.removeEventListener('keydown', onKey, true);
-      setTimeout(function () { if (back.parentNode) back.parentNode.removeChild(back); }, 180); _modalVrniFokus();
-    }
-    function onKey(e) { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); zapri(); } }
+    var zapri = function () {};
     var tRazpored = 0;   // vrstice se po označitvi premaknejo: drugi dotik dvojnega pritiska ne sme zadeti naslednje številke
     sez.addEventListener('click', async function (e) {
       var g = e.target.closest('button'), ak = g && g.closest('.mk-akc'); if (!ak || Date.now() - tRazpored < 450) return;
@@ -4620,13 +4856,8 @@
       tRazpored = Date.now();
       if (brez) toast('Številka ' + x.stevilka + ': ni lista', { besedilo: 'Razveljavi', ob: function () { manjkaOznaci(x, false); } });
     });
-    back.querySelector('[data-zapri]').addEventListener('click', zapri);
-    back.addEventListener('click', function (e) { if (e.target === back) zapri(); });
-    document.addEventListener('keydown', onKey, true);
     _mkRisi();
-    document.body.appendChild(back);
-    _modalA11y(back);
-    requestAnimationFrame(function () { back.classList.add('show'); });
+    zapri = obrazecOkno(back, function () { _mkRisi = null; });
   }
   async function manjkaOznaci(x, brez) {
     var r = await sb.rpc('app_stevilka_brez_lista', { p_leto: x.leto, p_stevilka: x.stevilka, p_brez: brez });
@@ -4643,25 +4874,26 @@
   }
   function mojiDnevi(empId, kljuc) {
     var dnevi = {};
-    (PRISDOG || []).forEach(function (d) { if (d.employee_id === empId && (!kljuc || d.ts.slice(0, kljuc.length) === kljuc)) dnevi[d.ts.slice(0, 10)] = 1; });
+    (izmenePoOsebah(PRISDOG || [])[empId] || []).forEach(function (x) { if (!kljuc || x.dan.slice(0, kljuc.length) === kljuc) dnevi[x.dan] = 1; });
     return Object.keys(dnevi).sort().reverse().map(function (dan) {
       var r = prisPari(empId, dan);
-      return { dan: dan, sek: r.sek, odprt: r.odprt, casi: r.pari.map(function (p) { return uraMin(p[0].ts) + '–' + uraMin(p[1].ts); }).concat(r.odprt ? ['od ' + uraMin(r.odprt.ts)] : []) };
-    }).filter(function (d) { return d.casi.length; });
+      return { dan: dan, sek: r.sek + r.tece, odprt: r.odprt, casi: r.pari.map(function (p) { return uraMin(p[0].ts) + '–' + uraMin(p[1].ts); }).concat(r.odprti.map(function (d) { return 'od ' + uraMin(d.ts); })) };
+    });
   }
+  function dneviZUrami(dnevi) { return dnevi.filter(function (d) { return d.sek; }).length; }   // dan brez odhoda nima ur in se ne šteje (kot v Evidenci in izvozu)
   function mojiDneviHtml(dnevi) {
     var d0 = danes10();
     return '<ul class="mu-dnevi">' + dnevi.map(function (d) {
       var dt = new Date(d.dan + 'T00:00:00'), ime = d.dan === d0 ? 'Danes' : DNEVI_KR[dt.getDay()] + ', ' + dt.getDate() + '. ' + (dt.getMonth() + 1) + '.';
       return '<li><span class="mu-dan">' + ime + '</span><span class="mu-casi">' + d.casi.map(function (c) { return '<span>' + c + '</span>'; }).join('') + '</span>' +
-        (d.sek ? '<b class="mu-ure">' + trajanjeH(d.sek) + '</b>' : d.dan === d0 ? '<span class="mu-ure">Prisoten</span>' : '<span class="mu-ure ni">Ni odhoda</span>') + '</li>';
+        (d.sek ? '<b class="mu-ure">' + trajanjeH(d.sek) + '</b>' : d.dan === d0 ? '<span class="mu-ure">Na delu</span>' : '<span class="mu-ure ni">Ni odhoda</span>') + '</li>';
     }).join('') + '</ul>';
   }
   async function risiPregledZap() {
-    var zdaj = new Date(), dan = zdaj.toLocaleDateString('sl-SI', { weekday: 'long', day: 'numeric', month: 'long' }), mesec = zdaj.toLocaleDateString('sl-SI', { month: 'long' });
+    var mesec = new Date().toLocaleDateString('sl-SI', { month: 'long' });
     $('sec-domov').classList.add('zap');
     $('domovNaslov').textContent = pozdrav() + ', ' + prvoIme();
-    $('domovPod').textContent = dan.charAt(0).toUpperCase() + dan.slice(1);
+    $('domovPod').textContent = '';
     { const ak = $('domovAkc'); if (ak) ak.classList.add('hidden'); }
     var risi = function () {
       var moj = mojZaposleni(), k = $('domovKart');
@@ -4672,13 +4904,14 @@
       $('statGrid').classList.add('manj');
       $('statGrid').innerHTML = '<div class="dom-kart-h">' + escape_(mesec.charAt(0).toUpperCase() + mesec.slice(1)) + '</div>' +
         '<div class="stat"><div class="stat-num">' + trajanjeH(sek) + '</div><div class="stat-lab">Ure</div></div>' +
-        '<div class="stat"><div class="stat-num">' + m.length + '</div><div class="stat-lab">Dni</div></div>';
+        '<div class="stat"><div class="stat-num">' + dneviZUrami(m) + '</div><div class="stat-lab">Dni</div></div>';
       $('zadnji').innerHTML = '<div class="dom-zadnji-h"><h3 class="sec-h">Zadnji dnevi</h3>' + (zadnji.length ? '<button type="button" class="link-btn" data-vsi>Vse ure</button>' : '') + '</div>' +
         (zadnji.length ? mojiDneviHtml(zadnji) : '<div class="empty"><h3>Vpisov še ni</h3></div>');
       var v = $('zadnji').querySelector('[data-vsi]'); if (v) v.addEventListener('click', function () { pojdi('prisotnost'); });
     };
     if (ZAPOSLENI && PRISDOG) risi();   // takoj z znanim, nato sveže
-    try { await naloziPrisotnost(); } catch (e) { if (!ZAPOSLENI) ZAPOSLENI = []; }
+    try { await naloziPrisotnost(); }
+    catch (e) { if (!ZAPOSLENI || !PRISDOG) { ZAPOSLENI = null; $('domovKart').classList.add('hidden'); napakaZnova($('zadnji'), e, risiPregledZap); return; } }   // sicer ostane zadnje znano
     if (!$('sec-domov').classList.contains('hidden')) risi();
   }
   function risiPregledStatus() { if ($('sec-domov') && !$('sec-domov').classList.contains('hidden') && !_okno) risiPregled(true); }
@@ -4686,9 +4919,8 @@
   function risiPregled(tiho) {
     if (JE_ZAPOSLENI()) return risiPregledZap();
     const zdaj = new Date();
-    const _dan = zdaj.toLocaleDateString('sl-SI', { weekday: 'long', day: 'numeric', month: 'long' });
     $('domovNaslov').textContent = OSEBJE ? pozdrav() + ', ' + prvoIme() : pozdrav();   // račun stranke je pogosto »Recepcija …«
-    $('domovPod').textContent = [_dan.charAt(0).toUpperCase() + _dan.slice(1), !OSEBJE && MOJEPODJETJE ? MOJEPODJETJE.name : ''].filter(Boolean).join(' · ');
+    $('domovPod').textContent = !OSEBJE && MOJEPODJETJE ? MOJEPODJETJE.name : '';
     { const _ak = $('domovAkc'); if (_ak) _ak.classList.toggle('hidden', !OSEBJE); }
     let zacetekMeseca = new Date(zdaj.getFullYear(), zdaj.getMonth(), 1);
     if (!OSEBJE && LISTI.length) {   // stranka brez dostav v tem mesecu: zadnji mesec, ko so bile
@@ -4702,7 +4934,7 @@
     const kartice = [
       { lab: 'Spremni listi', num: vMesecu.length, fmt: 'int' },
       { lab: 'Kosi', num: kosovMesec, fmt: 'int' }
-    ].concat(OSEBJE ? [{ lab: 'Teža', num: kgMesec, fmt: 'tona' }, { lab: 'Ure', pending: 'ure' }] : []);
+    ].concat(OSEBJE ? [{ lab: 'Teža', num: kgMesec, fmt: 'tona' }] : []).concat(OSEBJE && sme('prisotnost') ? [{ lab: 'Delovne ure', pending: 'ure' }] : []);
     $('statGrid').classList.toggle('manj', kartice.length < 4);
     const _mesec = zacetekMeseca.toLocaleDateString('sl-SI', zacetekMeseca.getFullYear() === zdaj.getFullYear() ? { month: 'long' } : { month: 'long', year: 'numeric' });
     var prej = null;
@@ -4785,7 +5017,7 @@
     if (o.glavaFn) {   // okno brez kartice (npr. nov spremni list iz gumba): naslov + ×
       o.glava.className = 'okno-glava okno-glava-naslov';
       var n = o.glavaFn(o.kartica);
-      o.glava.innerHTML = ''; o.glava.appendChild(n); o.glava.appendChild(o.x);
+      o.glava.innerHTML = ''; o.glava.appendChild(n); if (!o.pojav) { o.glava.classList.add('z-nazaj'); o.glava.appendChild(o.nz); } o.glava.appendChild(o.x);
       o.panel.setAttribute('aria-label', n.textContent.trim());
       return;
     }
@@ -4795,23 +5027,25 @@
     kop.className = [].filter.call(k.classList, function (c) { return c !== 'okno-vir' && c !== 'arh-flash'; }).join(' ') + ' okno-kartica' + (k.dataset.uid ? ' k-upor' : k.closest('#content') ? ' k-stranka' : '');
     kop.innerHTML = k.innerHTML;
     kop.querySelectorAll('[style]').forEach(function (el) { el.removeAttribute('style'); });   // odvito ime (marquee) ob hoverju
-    var chk = kop.querySelector('.arh-chk.clk');
+    // potrditev lista: v oknu gumb »Potrdi« oziroma tihi »Potrjen« (klik prekliče); kljukica s kartice bi stanje podvojila
+    var chk = kop.querySelector('.arh-chk');
     if (chk) {
-      var klik = function (e) {
-        e.preventDefault(); e.stopPropagation();
-        var izv = _okno && _okno.kartica.querySelector('.arh-chk.clk'); if (!izv) return;
-        var p = potrdiList(izv); oknoGlava(); p.then(oknoGlava, oknoGlava);   // ob napaki potrdiList vrne stanje nazaj
-      };
-      chk.addEventListener('click', klik);
-      if (!chk.classList.contains('on')) {
-        var pb = document.createElement('button'); pb.type = 'button'; pb.className = 'a-potrdi'; pb.textContent = 'Potrdi';
-        pb.addEventListener('click', klik); kop.appendChild(pb);
+      var sme_ = chk.classList.contains('clk'), pot = chk.classList.contains('on'), st = document.createElement(sme_ ? 'button' : 'span');
+      st.className = 'a-potrdi' + (pot ? ' on' : '') + (sme_ ? '' : ' le-stanje');
+      if (pot) st.innerHTML = IKO_KLJUKICA + 'Potrjen'; else st.textContent = sme_ ? 'Potrdi' : chk.classList.contains('leg') ? 'Star zapis' : 'Prazen list';
+      if (sme_) {
+        st.type = 'button'; if (pot) st.title = 'Prekliči potrditev';
+        st.addEventListener('click', function (e) {
+          e.preventDefault(); e.stopPropagation();
+          var izv = _okno && _okno.kartica.querySelector('.arh-chk.clk'); if (!izv) return;
+          var p = potrdiList(izv); oknoGlava(); p.then(oknoGlava, oknoGlava);   // ob napaki potrdiList vrne stanje nazaj
+        });
       }
-      chk.addEventListener('keydown', function (e) { if (e.key === 'Enter' || e.key === ' ') klik(e); });
+      chk.remove(); kop.appendChild(st);
     }
     // telefon: naslovnica kartice kot pasica na vrhu okna (okno čez cel zaslon, × v pasici levo zgoraj)
     var pas = document.createElement('div'); pas.className = 'okno-pasica'; pas.setAttribute('aria-hidden', 'true');
-    var st = k.getAttribute('style'); if (st) pas.setAttribute('style', st);
+    var slog = k.getAttribute('style'); if (slog) pas.setAttribute('style', slog);
     o.glava.innerHTML = ''; o.glava.appendChild(pas); o.glava.appendChild(kop); o.glava.appendChild(o.nz); o.glava.appendChild(o.x);
     var nasl = k.querySelector('.a-num, .row-nm');
     o.panel.setAttribute('aria-label', nasl ? nasl.textContent.trim() : 'Podrobnosti');
@@ -4935,7 +5169,8 @@
     var o = _okno = { back: back, panel: panel, notr: notr, glava: glava, telo: telo, x: x, nz: nz, kartica: kartica, vsebina: vsebina, najdi: najdi,
       id: kartica.dataset.id, dom: { parent: vsebina.parentNode, next: vsebina.nextSibling, id: vsebina.id },
       glavaFn: moznosti.glava || null, obZaprtju: moznosti.obZaprtju || null, osvezi: moznosti.osvezi || null,
-      varuj: moznosti.varuj || null, zavrzi: moznosti.zavrzi || null, odtis: null };
+      varuj: moznosti.varuj || null, neshranjeno: moznosti.neshranjeno || null, shrani: moznosti.shrani || null, zavrzi: moznosti.zavrzi || null, odtis: null,
+      pojav: !!(moznosti.pojav || kartica.classList.contains('tb-prim') || kartica.classList.contains('nov-plav')) };
     if (o.varuj) o.odtis = oknoOdtis(o);
     oknoGlava();
     vsebina.removeAttribute('id');   // po ponovnem izrisu ima nova kartica element z istim id-jem
@@ -4968,7 +5203,6 @@
     void back.offsetWidth; back.classList.add('show');   // zatemnitev začne takoj (brez čakanja na naslednji okvir)
     // Okno iz gumba + ne raste iz drobnega kroga (pomanjšano okno je bilo raztegnjen pravokotnik z odrezano vsebino):
     // pride kot pogovorna okna portala — iz rahle pomanjšave, kratka pot navzgor, gumb ostane na mestu.
-    o.pojav = !!(moznosti.pojav || kartica.classList.contains('tb-prim') || kartica.classList.contains('nov-plav'));
     if (oknoMirno() || !panel.animate) { if (!o.pojav) kartica.classList.add('okno-vir'); back.classList.add('okno-cel'); oknoFokus(o); return; }
     o.morf = true;
     if (o.pojav) {
@@ -4999,6 +5233,19 @@
     panel.animate(kl.okno, { duration: OKNO_RAST_MS, easing: 'linear' }).finished.then(konecRasti, konecRasti);
     oknoFokus(o);
   }
+  // Dvojni klik: okno se odpre že ob prvem kliku, drugi pa pade nanj — na ozadje (takoj ga zapre) ali na gumb v njem.
+  // Klik v oknu, ki ga ob prejšnjem kliku še ni bilo, zato prvih 350 ms ne velja (tipkovnica in skripte ga ne potrebujejo).
+  (function () {
+    var cas = 0, prej = null;
+    var plast = function (el) { return el && el.closest ? el.closest('.okno-back,.sc-modal-back,.dok-lb') : null; };
+    var straza = function (e) {
+      if (!e.isTrusted || !e.detail) return;
+      var p = plast(e.target);
+      if (p && p !== prej && Date.now() - cas < 350) { e.preventDefault(); e.stopPropagation(); return; }
+      if (e.type === 'click') { cas = Date.now(); prej = p; }
+    };
+    document.addEventListener('mousedown', straza, true); document.addEventListener('click', straza, true);
+  })();
   // ── Okno in tipkovnica ──
   // iOS ob vpisu v polje premakne celo stran (tudi zaklenjeno), pritrjeno okno pa pusti na starem mestu: okno zdrsne
   // navzgor (glava izgine), vrstica z gumbi obvisi sredi zaslona, pod oknom se skozi prosojno tipkovnico vidi Domov.
@@ -5034,8 +5281,9 @@
   }
   // Stran pod oknom je iOS med vnosom morda premaknil (pod oknom se ne vidi): nazaj, kjer je bila ob odprtju.
   function oknoStranNazaj(o) { if (o.sy != null && Math.abs(window.scrollY - o.sy) > 1) window.scrollTo(0, o.sy); }
+  function oknoVrhnje() { return _obrazci[_obrazci.length - 1] || _okno; }
   function oknoVidno() {
-    var o = _okno, vv = window.visualViewport; if (!o || !vv || o.zapiram || o.morf) return;
+    var o = oknoVrhnje(), vv = window.visualViewport; if (!o || !vv || o.zapiram || o.morf) return;
     var akt = document.activeElement, vnos = oknoTipkPolje(akt) && o.panel.contains(akt);
     var tipk = o.back.classList.contains('okno-tipk');
     o.vvPoln = vnos ? Math.max(o.vvPoln || 0, vv.height) : vv.height;
@@ -5047,7 +5295,7 @@
         clearTimeout(o.tipkZapUra);
         o.tipkZapUra = setTimeout(function () {
           var v = window.visualViewport;
-          if (_okno === o && !o.zapiram && v && v.height >= o.vvPoln - 100) oknoTipkKonec(o);
+          if (oknoVrhnje() === o && !o.zapiram && v && v.height >= o.vvPoln - 100) oknoTipkKonec(o);
         }, 350);
         return;
       }
@@ -5084,10 +5332,10 @@
   }
   // Polje z vnosom naj bo vidno nad vrstico z gumbi, pri količinah tudi vrstici nad in pod njim.
   function oknoPokaziPolje(el) {
-    var o = _okno; if (!o || !el || !o.telo.contains(el)) return;
+    var o = oknoVrhnje(); if (!o || !el || !o.telo.contains(el)) return;
     var telo = o.telo, vr = el.closest('.ur-post') || el, r = vr.getBoundingClientRect(), t = telo.getBoundingClientRect();
-    var vrh = t.top + 8, dno = t.bottom, bar = telo.querySelector('.u-acts.nl-akc');
-    if (bar && bar.offsetParent && !bar.contains(el)) dno = Math.min(dno, bar.getBoundingClientRect().top);
+    var vrh = t.top + 8, dno = t.bottom, bar = telo.querySelector('.u-acts.nl-akc,.u-acts.obr-akc,.sc-modal-acts');
+    if (bar && getComputedStyle(bar).position === 'sticky' && !bar.contains(el)) dno = Math.min(dno, bar.getBoundingClientRect().top);
     dno -= 8;
     var sos = function (x) { return x && x.classList && x.classList.contains('ur-post') ? x : null; };
     var nas = vr !== el ? sos(vr.nextElementSibling) : null, pre = vr !== el ? sos(vr.previousElementSibling) : null;
@@ -5098,7 +5346,7 @@
     if (Math.abs(d) >= 1) telo.scrollTop += d;
   }
   document.addEventListener('focusin', function (e) {
-    var o = _okno, el = e.target, vv = window.visualViewport;
+    var o = oknoVrhnje(), el = e.target, vv = window.visualViewport;
     if (!o || o.zapiram || o.morf || !o.panel.contains(el) || !oknoTipkPolje(el)) return;
     clearTimeout(o.tipkZapUra);
     var tipk = o.back.classList.contains('okno-tipk');
@@ -5130,9 +5378,10 @@
   function oknoOdtis(o) {
     var d = [].map.call(o.vsebina.querySelectorAll('input:not([type="hidden"],.cs-isci),select,textarea'), function (f) { return f.type === 'checkbox' || f.type === 'radio' ? f.checked : f.value; });
     [].forEach.call(o.vsebina.querySelectorAll('.seg-b.on'), function (b) { d.push(b.textContent); });
+    [].forEach.call(o.vsebina.querySelectorAll('[role="switch"]'), function (b) { d.push(b.getAttribute('aria-checked')); });
     return d.join('\u0001');
   }
-  function oknoNeshranjeno(o) { return !!(o && o.varuj && o.odtis != null && oknoOdtis(o) !== o.odtis); }
+  function oknoNeshranjeno(o) { return !!(o && o.varuj && (o.neshranjeno ? o.neshranjeno() : o.odtis != null && oknoOdtis(o) !== o.odtis)); }
   // Obrazec je pravkar izrisan ali shranjen: to je novo izhodišče. Če je shranjevanje sprožilo vprašanje ob zapiranju, se okno zdaj zapre.
   function oknoZapomni(vsebina, nalaga) {
     var o = _okno; if (!o || o.vsebina !== vsebina || !o.varuj) return;
@@ -5143,7 +5392,7 @@
     return new Promise(function (resolve) {
       var back = document.createElement('div'); back.className = 'sc-modal-back';
       back.innerHTML = '<div class="sc-modal okno-vpr" role="dialog" aria-modal="true"><h4></h4><div class="sc-modal-acts">' +
-        '<button type="button" class="sc-modal-btn ghost nevarno" data-v="zavrzi">Zavrzi</button><button type="button" class="sc-modal-btn ghost" data-v="">Nadaljuj</button><button type="button" class="sc-modal-btn primary" data-v="shrani">Shrani</button></div></div>';
+        '<button type="button" class="sc-modal-btn ghost nevarno" data-v="zavrzi">Zavrzi</button><button type="button" class="sc-modal-btn ghost" data-v="">Nadaljuj</button><button type="button" class="sc-modal-btn primary" data-v="shrani">' + escape_(o.varuj.split(' ')[0]) + '</button></div></div>';
       back.querySelector('h4').textContent = o.varuj;
       document.body.appendChild(back);
       _modalA11y(back);
@@ -5151,7 +5400,7 @@
       var done = false;
       function zapri(v) {
         if (done) return; done = true; back.classList.remove('show'); document.removeEventListener('keydown', onKey, true);
-        setTimeout(function () { if (back.parentNode) back.parentNode.removeChild(back); }, 180); _modalVrniFokus(); resolve(v);
+        setTimeout(function () { if (back.parentNode) back.parentNode.removeChild(back); }, 180); _modalVrniFokus(back); resolve(v);
       }
       function onKey(e) { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); zapri(''); } }
       document.addEventListener('keydown', onKey, true);
@@ -5160,6 +5409,11 @@
       back.querySelector('[data-v="shrani"]').focus({ preventScroll: true });
     });
   }
+  // zaprt ali osvežen zavihek z neshranjenim vnosom: brskalnik vpraša s svojim oknom
+  window.addEventListener('beforeunload', function (e) {
+    if (!oknoNeshranjeno(_okno) && ![].some.call(document.querySelectorAll('.sc-modal-back.show'), function (b) { return b._neshranjeno && b._neshranjeno(); })) return;
+    e.preventDefault(); e.returnValue = '';
+  });
   // Zapiranje, ki ga sproži uporabnik (mimo okna, ×, Esc, Nazaj, Prekliči). kon = kaj namesto zapiranja okna (npr. nazaj na podrobnosti).
   async function oknoKoncaj(kon) {
     var o = _okno; if (!o || o.zapiram || o.sprasujem) return;
@@ -5172,7 +5426,8 @@
     if (_okno !== o) return;
     if (izbira === 'zavrzi') { o.odtis = null; if (kon) kon(); else { if (o.zavrzi) o.zavrzi(); oknoZapri(); } return; }
     if (izbira !== 'shrani') return;
-    var g = [].filter.call(o.vsebina.querySelectorAll('[data-pv-ustvari],[data-shrani],[data-opomba-shrani]'), function (b) { return b.offsetParent; })[0];
+    if (o.shrani) { o.poShranitvi = true; o.shrani(); return; }
+    var g = [].filter.call(o.vsebina.querySelectorAll('[data-pv-ustvari],[data-shrani],[data-opomba-shrani],[data-ustvari]'), function (b) { return b.offsetParent; })[0];
     if (g) { o.poShranitvi = true; g.click(); }
   }
   function oknoZapri(takoj) {
@@ -5206,7 +5461,7 @@
       if (k && !takoj) { try { k.focus({ preventScroll: true }); } catch (e) {} }
       if (o.obZaprtju) { try { o.obZaprtju(k); } catch (e) {} }
     };
-    if (takoj || oknoMirno() || !o.panel.animate) { konec(); return; }
+    if (takoj || _zgo.gib || oknoMirno() || !o.panel.animate) { konec(); return; }
     o.back.classList.remove('show');
     if (o.pojav && !tipk) {   // okno iz gumba +: odide tako, kot je prišlo (izhod pogovornih oken portala)
       o.panel.getAnimations().forEach(function (a) { a.cancel(); });
@@ -5290,10 +5545,10 @@
       var _skup = OSEBJE ? _dan : _dan.slice(0, 7);
       if (poDnevih && _skup !== _zadnjiDan) { _glava = '<div class="a-dan" role="heading" aria-level="3">' + escape_(OSEBJE ? danNaslov(_dan) : mesecNaslov(_dan)) + '</div>'; _zadnjiDan = _skup; }
       let mer = '';
-      if (mera === 'kg') mer = '<span class="num a-mer">' + (l.weight_kg != null ? tezaFmt(l.weight_kg) : '—') + '</span>';
+      if (mera === 'kg') mer = '<span class="num a-mer">' + (l.weight_kg != null ? tezaFmt(l.weight_kg) : '') + '</span>';
       else if (mera === 'cena') {
         const v = arhVrednost(l);
-        mer = '<span class="num a-mer" title="' + (v == null ? 'vrednost še ni izračunana' : 'vrednost po ceniku brez DDV' + (v.brez ? ' · ' + v.brez + ' postavk brez cene ni všteto' : '')) + '">' + (v == null ? '—' : cenaFmt(v.neto) + (v.brez ? '*' : '')) + '</span>';
+        mer = '<span class="num a-mer" title="' + (v == null ? 'Vrednost še ni izračunana' : 'Vrednost brez DDV' + (v.brez ? ' · ' + sklonPostavk(v.brez) + ' brez cene' : '')) + '">' + (v == null ? '' : cenaFmt(v.neto) + (v.brez ? '*' : '')) + '</span>';
       }
       const prazno = !(l.total_pieces > 0);
       const legacy = STAR_SET.has(l.id);   // vsebuje star zapis (postavka brez povezave na artikel)
@@ -5301,7 +5556,7 @@
       const stat = !OSEBJE ? 'siva' : prazno ? 'red' : (pot ? 'green' : 'yellow');
       const zaklep = prazno || legacy;                 // ni mogoče potrditi
       const clk = OSEBJE && !zaklep;
-      const chkTitle = legacy ? 'star zapis (postavka brez artikla) — ni mogoče potrditi' : (prazno ? 'prazen list — ni mogoče potrditi' : (pot ? 'potrjeno — klikni za preklic' : 'klikni za potrditev (urejeno)'));
+      const chkTitle = legacy ? 'Star zapis, ni ga mogoče potrditi' : (prazno ? 'Prazen list, ni ga mogoče potrditi' : (pot ? 'Prekliči potrditev' : 'Potrdi'));
       const chk = !OSEBJE ? '' : '<span class="arh-chk' + (pot ? ' on' : '') + (clk ? ' clk' : ' dis') + (legacy && !prazno ? ' leg' : '') + '"' + (clk ? ' data-pot="' + l.id + '" role="button" tabindex="0"' : '') + ' title="' + chkTitle + '">' + (pot ? IKO_KLJUKICA : (legacy && !prazno ? IKO_ZGOD : '')) + '</span>';
       // krožec za izbiro več listov (viden le v načinu »Izberi«, na mestu kljukice)
       const izbran = klikljivo && ARH_IZB && ARH_IZB.has(l.id);
@@ -5341,27 +5596,34 @@
     var pn = (LISTI || []).find(function (l) { return l.id === k.note_id; });
     var ime = k.org_name || (pn ? (ORGIME[pn.org_id] || '') : '');
     return '<div class="konf-row"><div class="konf-title">' + escape_(k.number || '—') + ' · ' + escape_(ime) + '</div><div class="konf-cols">' +
-      '<div class="konf-col"><div class="konf-h">Portal (trenutno)</div>' + (pn ? ('<div class="u-sub">' + sklonKosov(pn.total_pieces || 0) + ' · ' + (pn.weight_kg != null ? tezaFmt(pn.weight_kg) : '—') + ' · ' + (pn.transport === 'izredni' ? 'izredni' : 'redni') + '</div>') : '<div class="u-sub">list ni najden</div>') + '<button type="button" class="btn-mini konf-keep" data-keep="portal" data-id="' + escape_(String(k.id)) + '">Obdrži portal</button></div>' +
-      '<div class="konf-col"><div class="konf-h">Tablica' + (k.popravil ? ' · ' + escape_(k.popravil) : '') + '</div><ul class="konf-items">' + tItems + '</ul><div class="u-sub">teža ' + (k.weight_kg != null ? tezaFmt(k.weight_kg) : '—') + ' · ' + (k.transport === 'izredni' ? 'izredni' : 'redni') + '</div>' + (k.popravki ? '<div class="konf-log">' + escape_(k.popravki).replace(/\n/g, '<br>') + '</div>' : '') + '<button type="button" class="btn-mini primary konf-keep" data-keep="tablica" data-id="' + escape_(String(k.id)) + '">Obdrži tablico</button></div>' +
+      '<div class="konf-col"><div class="konf-h">Portal (trenutno)</div>' + (pn ? ('<div class="u-sub">' + sklonKosov(pn.total_pieces || 0) + ' · ' + (pn.weight_kg != null ? tezaFmt(pn.weight_kg) + ' · ' : '') + (pn.transport === 'izredni' ? 'izredni' : 'redni') + '</div>') : '<div class="u-sub">list ni najden</div>') + '<button type="button" class="btn-mini konf-keep" data-keep="portal" data-id="' + escape_(String(k.id)) + '" aria-label="Obdrži različico iz portala">Obdrži</button></div>' +
+      '<div class="konf-col"><div class="konf-h">Tablica' + (k.popravil ? ' · ' + escape_(k.popravil) : '') + '</div><ul class="konf-items">' + tItems + '</ul><div class="u-sub">' + (k.weight_kg != null ? tezaFmt(k.weight_kg) + ' · ' : '') + (k.transport === 'izredni' ? 'izredni' : 'redni') + '</div>' + (k.popravki ? '<div class="konf-log">' + escape_(k.popravki).replace(/\n/g, '<br>') + '</div>' : '') + '<button type="button" class="btn-mini primary konf-keep" data-keep="tablica" data-id="' + escape_(String(k.id)) + '" aria-label="Obdrži različico s tablice">Obdrži</button></div>' +
       '</div></div>';
   }
   async function resiKonflikt(id, keep) {
     var k = KONFLIKTI.find(function (x) { return String(x.id) === String(id); }); if (!k) return;
-    var ok = await potrdiModal({ naslov: keep === 'tablica' ? 'Obdrži tablično verzijo' : 'Obdrži portalno verzijo', sporocilo: keep === 'tablica' ? ('Spremni list ' + (k.number || '') + ' se prepiše z verzijo s tablice. Nadaljujem?') : ('Obdržim trenutno portalno verzijo in zavržem tablično. Nadaljujem?'), potrdi: 'Potrdi', preklici: 'Prekliči' });
+    var tab = keep === 'tablica' && k.note_id, li = null;
+    if (tab) {
+      var rl = await sb.from('delivery_notes').select('org_id,deleted_at').eq('id', k.note_id).maybeSingle();
+      if (rl.error) { toast(napakaBesedilo(rl.error)); return; }
+      li = rl.data; if (!li) { toast('Tega lista ni več'); return; }
+    }
+    var ok = await potrdiModal({ naslov: keep === 'tablica' ? 'Obdrži različico s tablice?' : 'Obdrži različico iz portala?', sporocilo: 'Spremni list ' + (k.number || '') + '. ' + (keep !== 'tablica' ? 'Različica s tablice se zavrže.' : li && li.deleted_at ? 'List je v košu, zato se tudi obnovi.' : 'Različica iz portala se prepiše.'), potrdi: 'Potrdi', preklici: 'Prekliči' });
     if (!ok) return;
     try {
-      if (keep === 'tablica' && k.note_id) {
+      if (tab) {
+        if (li.deleted_at && !await listIzKosa(k.note_id)) return;
         var patch = { weight_kg: k.weight_kg, transport: (k.transport === 'izredni' ? 'izredni' : 'redni'), issued_name: k.issued_name, popravil: k.popravil, popravljeno_at: new Date().toISOString(), popravki: k.popravki || null };
-        var items = (Array.isArray(k.postavke) ? k.postavke : []).filter(function (p) { return p && p.naziv; }).map(function (p, i) { return { article_name: String(p.naziv), pieces: Number(p.kosov) || 0, sort_order: i }; });
+        ['opomba_stranka', 'opomba_evidenca'].forEach(function (o) { if (k[o] != null) patch[o] = k[o]; });   // null = na tablici ni bila spremenjena
+        var items = await postavkeVrstice(li.org_id, (Array.isArray(k.postavke) ? k.postavke : []).filter(function (p) { return p && p.naziv; }).map(function (p) { return { naziv: String(p.naziv), kosov: Number(p.kosov) || 0, artId: null, sifra: null }; }));
         var e1 = (await sb.rpc('app_shrani_list', { p_id: k.note_id, p_list: patch, p_postavke: items, p_tudi_potrjen: true })).error; if (e1) throw e1;
-        delete _POST_CACHE[k.note_id];   // osveži predpomnjene postavke tega lista
         pozabiPostavke(k.note_id);
         logDodaj('Arhiv', 'Urejeno', 'Prekrivanje rešeno (tablica) · ' + (k.number || ''));
       } else {
         logDodaj('Arhiv', 'Urejeno', 'Prekrivanje rešeno (portal) · ' + (k.number || ''));
       }
-      await sb.from('delivery_note_conflicts').delete().eq('id', k.id);
-      toast('Prekrivanje rešeno.');
+      var e2 = (await sb.from('delivery_note_conflicts').delete().eq('id', k.id)).error; if (e2) throw e2;
+      toast('Prekrivanje je rešeno');
       await naloziListe(); await naloziKonflikte(); risiArhiv();
     } catch (e) { toast(napakaBesedilo(e)); }
   }
@@ -5448,18 +5710,17 @@
       '<span class="arh-str-info">' + stevilo(zac + 1) + '–' + stevilo(Math.min(zac + ARH_NA_STRAN, vseh)) + ' od ' + stevilo(vseh) + '</span></nav>';
   }
   function risiArhiv() {
+    _arhVKosu = false;
     arhSortMoznosti();
     if (OSEBJE) {
       const sel = $('arhivOrg');
       sel.classList.remove('hidden');
       const _ab = $('arhivActBar'); if (_ab) _ab.classList.remove('hidden');
       const _kp = $('arhivKosPov'); if (_kp) _kp.classList.remove('hidden');   // »Nedavno izbrisani« pod seznamom (samo osebje)
-      if (!sel.options.length) {
-        sel.innerHTML = '<option value="">Vse stranke</option>' + ORGSEZNAM.map(o => `<option value="${o.id}">${escape_(o.name)}</option>`).join('');
-        sel.addEventListener('change', risiArhiv);
-      }
+      strankeFilter('arhivOrg');
+      if (!sel._vezan) { sel._vezan = true; sel.addEventListener('change', risiArhiv); }
     }
-    const q = $('arhivIsci').value.trim().toLowerCase();
+    const q = iskBesede($('arhivIsci').value);
     const org = OSEBJE ? $('arhivOrg').value : '';
     // obdobje od–do (posamičen dan = od == do); prazno = vse
     let _od = ($('arhivOd') && $('arhivOd').value) || '';
@@ -5468,7 +5729,7 @@
     if (_od && _do && _od > _do) { const _t = _od; _od = _do; _do = _t; }
     { const xb = $('arhivObdX'); if (xb) xb.classList.toggle('hidden', !(_od || _do)); }
     const vDan = d => { const s = String(d || '').slice(0, 10); return (!_od || s >= _od) && (!_do || s <= _do); };
-    const osnova = LISTI.filter(l => (!org || l.org_id === org) && vDan(l.doc_date) && (!q || (l.number || '').toLowerCase().includes(q) || (ORGIME[l.org_id] || '').toLowerCase().includes(q)));
+    const osnova = LISTI.filter(l => (!org || l.org_id === org) && vDan(l.doc_date) && (!q.length || iskUjema(q, (l.number || '') + ' ' + (ORGIME[l.org_id] || ''))));
     const nepotr = OSEBJE ? osnova.filter(jeZaPotrditev) : [], vrstice = ARH_NEPOTRJENI ? nepotr : osnova;
     const sortv = ($('arhivSort') && $('arhivSort').value) || 'st_desc';
     const imeStr = l => (OSEBJE ? (ORGIME[l.org_id] || '') : (l.issued_name || ''));
@@ -5503,7 +5764,7 @@
     if (ARH_PRIKAZI_ID) {
       const ix = vrstice.findIndex(l => String(l.id) === ARH_PRIKAZI_ID);
       if (ix >= 0) { _arhStran = Math.floor(ix / ARH_NA_STRAN); ARH_PRIKAZI_ID = null; }
-      else if (q || org || _od || _do || ARH_NEPOTRJENI) {   // filter ga skriva: brez filtrov (razvrstitev ostane)
+      else if (q.length || org || _od || _do || ARH_NEPOTRJENI) {   // filter ga skriva: brez filtrov (razvrstitev ostane)
         $('arhivIsci').value = ''; if ($('arhivOrg')) $('arhivOrg').value = ''; if ($('arhivOd')) $('arhivOd').value = ''; if ($('arhivDo')) $('arhivDo').value = '';
         ARH_NEPOTRJENI = false;
         return risiArhiv();
@@ -5515,7 +5776,7 @@
     const zac = _arhStran * ARH_NA_STRAN, stran = vrstice.slice(zac, zac + ARH_NA_STRAN);
     ARH_VIDNI = stran;   // »Izberi vse« = listi na tej strani
     if (ARH_IZB) { const _obst = new Set(LISTI.map(l => l.id)); ARH_IZB.forEach(id => { if (!_obst.has(id)) ARH_IZB.delete(id); }); }   // medtem izbrisani
-    if (!vrstice.length && LISTI.length && !LISTI_NAPAKA && ARH_NEPOTRJENI && !q && !org && !_od && !_do) {
+    if (!vrstice.length && LISTI.length && !LISTI_NAPAKA && ARH_NEPOTRJENI && !q.length && !org && !_od && !_do) {
       $('arhivList').innerHTML = '<div class="rows"><div class="empty"><h3>Vse je potrjeno</h3><button type="button" class="btn btn-narrow btn-alt" data-pocisti>Pokaži vse liste</button></div></div>';
       $('arhivList').querySelector('[data-pocisti]').addEventListener('click', () => { ARH_NEPOTRJENI = false; risiArhiv(); });
     } else if (!vrstice.length && LISTI.length && !LISTI_NAPAKA) {
@@ -5565,7 +5826,7 @@
     chk.innerHTML = naVkljuceno ? IKO_KLJUKICA : '';
     const lcell = chk.closest('.lcell');
     arhStanjeKartice(lcell, naVkljuceno);
-    chk.title = naVkljuceno ? 'potrjeno — klikni za preklic' : 'klikni za potrditev (urejeno)';
+    chk.title = naVkljuceno ? 'Prekliči potrditev' : 'Potrdi';
     const rec0 = (LISTI || []).find(x => x.id === id); if (rec0) rec0.potrjeno = naVkljuceno;   // osvežitev med čakanjem ne vrne stare barve
     const { error } = await sb.from('delivery_notes').update({ potrjeno: naVkljuceno }).eq('id', id);
     if (error) { toast(napakaBesedilo(error)); if (rec0) rec0.potrjeno = !naVkljuceno; chk.classList.toggle('on', !naVkljuceno); chk.innerHTML = !naVkljuceno ? IKO_KLJUKICA : ''; arhStanjeKartice(lcell, !naVkljuceno); return; }
@@ -5619,8 +5880,8 @@
     d.className = 'arh-izbira'; d.setAttribute('role', 'toolbar'); d.setAttribute('aria-label', 'Izbrani spremni listi');
     d.innerHTML = '<span class="arh-izb-n" aria-live="polite"></span>' +
       '<button type="button" class="btn btn-narrow btn-alt" data-vse>Izberi vse</button>' +
-      (OSEBJE ? '<button type="button" class="btn btn-narrow btn-alt arh-potrdi" data-potrdi title="Potrdi izbrane">' + IKO_KLJUKICA + '<span>Potrdi</span></button>' : '') +
-      '<button type="button" class="btn btn-narrow arh-tisk" data-tisk title="Natisni izbrane" aria-label="Natisni izbrane">' + IKO_TISK + '<span class="arh-tisk-n"></span></button>';
+      '<button type="button" class="btn btn-narrow arh-tisk' + (OSEBJE ? ' btn-alt' : '') + '" data-tisk>' + IKO_TISK + '<span>Natisni</span></button>' +
+      (OSEBJE ? '<button type="button" class="btn btn-narrow arh-potrdi" data-potrdi>' + IKO_KLJUKICA + '<span>Potrdi</span></button>' : '');
     document.body.appendChild(d);
     d.querySelector('[data-vse]').addEventListener('click', function () {
       if (!ARH_IZB) return;
@@ -5643,8 +5904,8 @@
     _arhBar.querySelector('.arh-izb-n').textContent = n ? 'Izbrano: ' + sklonListov(n) : 'Izberi spremne liste';
     var bv = _arhBar.querySelector('[data-vse]'); bv.textContent = vsi ? 'Počisti' : 'Izberi vse'; bv.disabled = !ARH_VIDNI.length;
     var bp = _arhBar.querySelector('[data-potrdi]');
-    if (bp && !bp._tece) { var np = LISTI.filter(l => ARH_IZB.has(l.id) && jeZaPotrditev(l)).length; bp.disabled = !np; bp.querySelector('span').textContent = np ? 'Potrdi ' + np : 'Potrdi'; }
-    var bt = _arhBar.querySelector('[data-tisk]'); if (!bt._tece) { bt.disabled = !n; bt.querySelector('.arh-tisk-n').textContent = n ? String(n) : ''; }
+    if (bp && !bp._tece) { var np = LISTI.filter(l => ARH_IZB.has(l.id) && jeZaPotrditev(l)).length; bp.disabled = !np; bp.querySelector('span').textContent = np && np !== n ? 'Potrdi ' + np : 'Potrdi'; }   // številka le, če se ne potrdijo vsi izbrani
+    var bt = _arhBar.querySelector('[data-tisk]'); if (!bt._tece) bt.disabled = !n;
   }
   function arhIzbiraPreklopi(btn) {
     var id = btn.dataset.id; if (!id || !ARH_IZB) return;
@@ -5686,9 +5947,13 @@
       var stK = l => { var d = String(l.number || '').split('/'); return (parseInt(d[1], 10) || 0) * 1e7 + (parseInt(d[0], 10) || 0); };
       var listi = LISTI.filter(l => ARH_IZB.has(l.id)).sort((a, b) => stK(a) - stK(b));
       if (!listi.length) { toast('Izbrani spremni listi niso več v arhivu.'); return; }
-      await arhPostavke(listi.map(l => l.id));
-      var boxi = listi.map(l => ({ _note: l, _items: _POST_CACHE[l.id] || [] }));
-      var en = boxi.length === 1, naslov = en ? 'Spremni list ' + (listi[0].number || '') : sklonListov(boxi.length);
+      var boxi;
+      if (OSEBJE || MOJPROFIL.super_admin) {   // natisne se, kar je zdaj v bazi
+        var sv = await svezListi(listi.map(l => l.id));
+        boxi = listi.filter(l => sv[l.id]).map(l => ({ _note: sv[l.id].note, _items: sv[l.id].items }));
+        if (!boxi.length) { toast('Izbrani spremni listi niso več v arhivu.'); return; }
+      } else { await arhPostavke(listi.map(l => l.id)); boxi = listi.map(l => ({ _note: l, _items: _POST_CACHE[l.id] || [] })); }
+      var en = boxi.length === 1, naslov = en ? 'Spremni list ' + (boxi[0]._note.number || '') : sklonListov(boxi.length);
       predogledDokument({ naslov: naslov, docHtml: dokHtml(en ? naslov : 'Spremni listi', boxi.map(spremniTeloHtml)), pdf: function () { return spremniPdfDownload(boxi); } });
     } catch (e) { toast(napakaBesedilo(e)); }
     finally { bt._tece = false; bt.classList.remove('nalaga'); arhIzbiraRisi(); }
@@ -5699,7 +5964,7 @@
     for (var i = 0; i < manjka.length; i += 100) {
       var del = manjka.slice(i, i + 100), z = postStanje(del);
       var r = await vseVrstice(function (a, b) {
-        return sb.from('delivery_note_items').select('note_id,article_name,article_id,pieces,sort_order').in('note_id', del).order('note_id', { ascending: true }).order('sort_order', { ascending: true }).range(a, b);
+        return sb.from('delivery_note_items').select('note_id,article_name,article_id,pieces,sort_order').in('note_id', del).order('note_id', { ascending: true }).order('sort_order', { ascending: true }).order('id').range(a, b);
       });
       if (r.error) throw r.error;
       var by = {}; (r.data || []).forEach(it => { (by[it.note_id] = by[it.note_id] || []).push({ naziv: it.article_name, kosov: it.pieces, artId: it.article_id }); });
@@ -5749,7 +6014,7 @@
   // ── »Nedavno izbrisano« (30 dni): vrstica = ime, kdaj, Obnovi in po potrebi dokončen izbris ──
   function kosHtml(naslov, vrstice, napaka) {
     return '<div class="kos-h"><button type="button" class="cgrp-btn ghost" data-kos-nazaj>' + IKO_T_NAZAJ + 'Nazaj</button><h3 class="sec-h">' + naslov + '</h3></div>' +
-      (napaka ? '<p class="u-sub">' + escape_(napakaBesedilo(napaka)) + '</p>' : !vrstice.length ? '<p class="u-sub">V zadnjih 30 dneh ni nič izbrisano.</p>' :
+      (napaka ? '<p class="u-sub">' + escape_(napakaKratko(napaka)) + '</p>' : !vrstice.length ? '<p class="u-sub">V zadnjih 30 dneh ni nič izbrisano</p>' :
         '<div class="kos-sez">' + vrstice.map(function (v) {
           return '<div class="kos-vr"><span class="kos-t"><span class="kos-ime">' + escape_(v.ime) + '</span><span class="kos-pod">' + escape_(v.pod) + '</span></span>' +
             '<button type="button" class="btn-mini" ' + v.obnovi + '>Obnovi</button>' +
@@ -5767,40 +6032,58 @@
     } });
   }
   function kosMejnik() { return new Date(Date.now() - 30 * 864e5).toISOString(); }
-  // Obnova stranke ali artikla: gumb počaka na bazo, nato opravi »ob« (sveži podatki in izris)
-  function kosVezi(box, nazaj, tabela, kljuc, ob) {
+  // Obnova stranke ali artikla: gumb počaka na bazo (vrni → true), nato opravi »ob« (sveži podatki in izris)
+  function kosVezi(box, nazaj, vrni, ob) {
     box.querySelector('[data-kos-nazaj]').addEventListener('click', nazaj);
     box.querySelectorAll('[data-obnovi]').forEach(function (b) { b.addEventListener('click', async function () {
       b.disabled = true; b.classList.add('nalaga');
-      var u = await sb.from(tabela).update({ deleted_at: null }).eq(kljuc, b.dataset.obnovi);
-      if (u.error) { toast(napakaBesedilo(u.error)); b.disabled = false; b.classList.remove('nalaga'); return; }
+      if (!await vrni(b.dataset.obnovi)) { b.disabled = false; b.classList.remove('nalaga'); return; }
       await ob(b.dataset.obnovi);
     }); });
   }
+  var _strVKosu = false;
   async function strKos() {
     var box = $('content'); if (!box) return;
+    _strVKosu = true;
     $('strKosPov').classList.add('hidden'); box.innerHTML = NALAGANJE;
     var r = await sb.from('orgs').select('id,name,deleted_at').not('deleted_at', 'is', null).gte('deleted_at', kosMejnik()).order('deleted_at', { ascending: false });
     box.innerHTML = kosHtml('Nedavno izbrisane stranke', (r.data || []).map(function (o) { return { ime: o.name, pod: 'Izbrisana ' + kosDan(o.deleted_at), obnovi: 'data-obnovi="' + escape_(o.id) + '"' }; }), r.error);
-    kosVezi(box, render, 'orgs', 'id', async function (id) {
+    kosVezi(box, render, async function (id) { var u = await sb.from('orgs').update({ deleted_at: null }).eq('id', id); if (u.error) toast(napakaBesedilo(u.error)); return !u.error; }, async function (id) {
       await naloziOrge(); logDodaj('Stranke', 'Obnovljeno', ORGIME[id] || ''); toast('Stranka je obnovljena'); if (kosZadnji(box)) render(); else strKos();
     });
   }
   async function artKos() {
     var box = $('artList'); if (!box) return;
     $('artPov').classList.add('hidden'); box.innerHTML = NALAGANJE;
-    var r = await sb.from('pricelist').select('sifra,koda,naziv,deleted_at').not('deleted_at', 'is', null).gte('deleted_at', kosMejnik()).order('deleted_at', { ascending: false });
-    box.innerHTML = kosHtml('Nedavno izbrisani artikli', (r.data || []).map(function (a) { return { ime: a.naziv || normId(a.koda) || '', pod: ['Izbrisan ' + kosDan(a.deleted_at), normId(a.koda)].filter(Boolean).join(' · '), obnovi: 'data-obnovi="' + escape_(String(a.sifra)) + '"' }; }), r.error);
-    kosVezi(box, artRender, 'pricelist', 'sifra', async function (s) {
+    var m = kosMejnik(), r = await Promise.all([
+      vseVrstice(function (a, z) { return sb.from('pricelist').select('sifra,koda,naziv,deleted_at').gte('deleted_at', m).order('deleted_at', { ascending: false }).order('sifra').range(a, z); }),
+      sb.from('article_groups').select('prefix,name,deleted_at').gte('deleted_at', m)
+    ]);
+    // cenik je en zapis: njegovi artikli (izbrisani v istem koraku) niso našteti posebej
+    var sk = {}, kode = {}; (r[1].data || []).forEach(function (g) { sk[g.prefix + g.deleted_at] = { ime: g.name || imeSkupine(g.prefix), pre: g.prefix, cas: g.deleted_at, n: 0 }; });
+    var vr = (r[0].data || []).filter(function (a) { kode[a.sifra] = a.koda; var g = sk[artPrefix(a.koda) + a.deleted_at]; if (g) g.n++; return !g; })
+      .map(function (a) { return { cas: a.deleted_at, ime: a.naziv || normId(a.koda) || '', pod: ['Izbrisan ' + kosDan(a.deleted_at), normId(a.koda)].filter(Boolean).join(' · '), obnovi: 'data-obnovi="' + escape_(String(a.sifra)) + '"' }; });
+    Object.keys(sk).forEach(function (k) { var g = sk[k]; vr.push({ cas: g.cas, ime: g.ime, pod: 'Izbrisan ' + kosDan(g.cas) + (g.n ? ' · ' + sklonArtiklov(g.n) : ''), obnovi: 'data-obnovi-cenik="' + escape_(g.pre) + '"' }); });
+    vr.sort(function (a, b) { return b.cas.localeCompare(a.cas); });
+    box.innerHTML = kosHtml('Nedavno izbrisani ceniki in artikli', vr, r[0].error || r[1].error);
+    box.querySelectorAll('[data-obnovi-cenik]').forEach(function (b) { b.addEventListener('click', async function () {
+      b.disabled = true; b.classList.add('nalaga');
+      var ok = await cenikIzKosa(b.dataset.obnoviCenik, b.closest('.kos-vr').querySelector('.kos-ime').textContent);
+      if (!ok) { b.disabled = false; b.classList.remove('nalaga'); return; }
+      if (kosZadnji(box)) artRender(); else artKos();
+    }); });
+    kosVezi(box, artRender, function (s) { return artIzKosa(+s, kode[s]); }, async function (s) {
       await nalozicenik(true); var a = CENIKMAP[+s];
-      if (a) await artStrankam(artPrefix(a.koda), +s, a.naziv || '');
+      if (a) { try { await artStrankam(artPrefix(a.koda), +s); } catch (e) { toast(napakaBesedilo(e)); } }
       logDodaj('Artikli', 'Obnovljeno', 'Artikel »' + (a ? a.naziv : s) + '«'); toast('Artikel je obnovljen'); if (kosZadnji(box)) artRender(); else artKos();
     });
   }
   { const _sk = $('strKosBtn'); if (_sk) _sk.addEventListener('click', strKos); const _ak = $('artKosBtn'); if (_ak) _ak.addEventListener('click', artKos); }
+  var _arhVKosu = false;
   async function arhivKos() {
     arhIzbiraKonec();
     var box = $('arhivList'); if (!box) return;
+    _arhVKosu = true;
     { var _kp = $('arhivKosPov'); if (_kp) _kp.classList.add('hidden'); }   // v košu povezava ni potrebna (vrne jo risiArhiv)
     box.innerHTML = NALAGANJE;
     var mejnik = new Date(Date.now() - 30 * 864e5).toISOString();
@@ -5816,21 +6099,25 @@
   }
   // Številka lista v košu je prosta (61_stevilke_kos.sql). Če jo je medtem dobil drug list,
   // obnova ponudi naslednjo prosto številko, namesto napake »duplicate key«.
-  async function spremniObnovi(id, vArhiv) {
+  async function listIzKosa(id) {   // true, ko je list spet v arhivu
     var r = await sb.from('delivery_notes').update({ deleted_at: null }).eq('id', id);
     if (r.error && /duplicate|unique/i.test(r.error.message || '')) {
       var st = (await sb.from('delivery_notes').select('doc_year,doc_seq').eq('id', id).maybeSingle()).data;
       var nx = st ? await sb.rpc('app_prosta_stevilka', { p_leto: st.doc_year }) : null;
       var nova = nx && !nx.error ? nx.data : null;
-      if (!st || !nova) { toast('Številko tega lista ima medtem drug spremni list.'); return; }
+      if (!st || !nova) { toast('Številko tega lista ima medtem drug spremni list.'); return false; }
       var ok = await potrdiModal({ naslov: 'Številka je zasedena', sporocilo: 'Številko ' + st.doc_seq + '/' + st.doc_year + ' ima medtem drug spremni list. Obnovim ta list s številko ' + nova + '/' + st.doc_year + '?', potrdi: 'Obnovi kot ' + nova + '/' + st.doc_year, preklici: 'Prekliči' });
-      if (!ok) return;
+      if (!ok) return false;
       r = await sb.from('delivery_notes').update({ deleted_at: null, doc_seq: nova }).eq('id', id);
     }
-    if (r.error) { toast(napakaBesedilo(r.error)); return; }
+    if (r.error) { toast(napakaBesedilo(r.error)); return false; }
     logDodaj('Arhiv', 'Obnovljeno', 'Spremni list obnovljen iz koša');
+    return true;
+  }
+  async function spremniObnovi(id, vArhiv) {
+    if (!await listIzKosa(id)) return;
     var zadnji = kosZadnji($('arhivList'));
-    toast('Spremni list je obnovljen'); await naloziListe(); if (vArhiv || zadnji) risiArhiv(); else arhivKos();
+    toast('Spremni list je obnovljen'); await naloziListe(); if (vArhiv || zadnji) listiZnova(); else arhivKos();
   }
   async function spremniIzbrisiDokoncno(id) {
     var ok = await potrdiModal({ naslov: 'Dokončno izbriši spremni list?', sporocilo: 'Tega ni mogoče razveljaviti.', potrdi: 'Izbriši', nevarno: true });
@@ -5866,7 +6153,7 @@
     try {
       // Stranično (brez meje 1000): pri 80 listih bi vsota postavk lahko presegla privzeto mejo in bi kateri list dobil nepopolne postavke.
       var r = await vseVrstice(function (a, b) {
-        return sb.from('delivery_note_items').select('note_id,article_name,article_id,pieces,sort_order').in('note_id', ids).order('note_id', { ascending: true }).order('sort_order', { ascending: true }).range(a, b);
+        return sb.from('delivery_note_items').select('note_id,article_name,article_id,pieces,sort_order').in('note_id', ids).order('note_id', { ascending: true }).order('sort_order', { ascending: true }).order('id').range(a, b);
       });
       if (r && !r.error) {
         var by = {}; (r.data || []).forEach(function (it) { (by[it.note_id] = by[it.note_id] || []).push({ naziv: it.article_name, kosov: it.pieces, artId: it.article_id }); });
@@ -5875,6 +6162,42 @@
     } catch (e) {}
     finally { ids.forEach(function (id) { if (_POST_NALAGA[id] === tok) delete _POST_NALAGA[id]; }); }
   }
+  // Listi s postavkami naravnost iz baze, vsak v enem branju (list in postavke se vedno ujemajo). Izbrisanih v odgovoru ni.
+  async function svezListi(ids) {
+    const po = {};
+    for (let i = 0; i < ids.length; i += 100) {
+      const del = ids.slice(i, i + 100), z = postStanje(del);
+      const r = await sb.from('delivery_notes').select(LIST_STOLPCI + ',delivery_note_items(id,article_name,article_id,pieces,sort_order)').in('id', del).is('deleted_at', null);
+      if (r.error) throw r.error;
+      (r.data || []).forEach(n => {
+        const items = (n.delivery_note_items || []).slice().sort((a, b) => (a.sort_order || 0) - (b.sort_order || 0) || (a.id < b.id ? -1 : 1)).map(p => ({ naziv: p.article_name, kosov: p.pieces, artId: p.article_id }));
+        delete n.delivery_note_items;
+        if (postVelja(z, n.id)) _POST_CACHE[n.id] = items;
+        const l = LISTI.find(x => x.id === n.id); if (l) Object.assign(l, n);
+        po[n.id] = { note: l || n, items: items };
+      });
+    }
+    return po;
+  }
+  // v odprtem listu kdo kaj vpisuje ali se mu postavlja vprašanje
+  function listSeUreja(o) { return !!(o.vsebina.querySelector('.ur-form') || document.querySelector('.sc-modal-back') || oknoNeshranjeno(o)); }
+  function listIzbrisan(o) {
+    toast('Spremni list je medtem izbrisan');
+    if (_okno === o) { o.varuj = null; oknoZapri(); }
+    naloziListe().then(listiZnova, function () {});
+  }
+  // Odprt list, ki se le bere: če ga je medtem popravila druga naprava, pokaže novo stanje
+  async function osveziOdprtList() {
+    const o = _okno, box = o && o.vsebina;
+    if (!box || o.zapiram || !box._id || !box._note || !(OSEBJE || MOJPROFIL.super_admin) || listSeUreja(o)) return;
+    const prej = JSON.stringify([box._items, box._note]);
+    let s; try { s = (await svezListi([box._id]))[box._id]; } catch (e) { return; }
+    if (_okno !== o || o.zapiram || listSeUreja(o)) return;
+    if (!s) { listIzbrisan(o); return; }
+    if (JSON.stringify([s.items, s.note]) === prej) return;
+    box._items = s.items; box._note = s.note;
+    risiListDetajl(box); listiZnova();
+  }
   // Postavke lista v okvir: iz predpomnilnika (takoj) ali z enim poizvedovanjem.
   async function naloziDetajl(box, id) {
     box._id = id;
@@ -5882,7 +6205,7 @@
     if (!_POST_CACHE[id]) {
       const z = postStanje([id]);
       const { data, error } = await sb.from('delivery_note_items').select('article_name,article_id,pieces,sort_order').eq('note_id', id).order('sort_order');
-      if (error) { box.innerHTML = '<div class="a-det-in"><div class="a-det-pad"><p class="u-sub">Napaka: ' + escape_(error.message) + '</p></div></div>'; return; }
+      if (error) { box.innerHTML = '<div class="a-det-in"><div class="a-det-pad"><p class="u-sub">' + escape_(napakaKratko(error)) + '</p></div></div>'; return; }
       const post = (data || []).map(p => ({ naziv: p.article_name, kosov: p.pieces, artId: p.article_id }));
       if (postVelja(z, id)) _POST_CACHE[id] = post;
       box._items = post;
@@ -5895,16 +6218,17 @@
   async function odpriList(btn) {
     if (_okno || btn._nalagam) return;
     const box = btn.nextElementSibling && btn.nextElementSibling.classList.contains('a-det') ? btn.nextElementSibling : $('det' + btn.dataset.i);
-    const id = btn.dataset.id;
+    const id = btn.dataset.id, izPomnilnika = !!(box.dataset.loaded || _POST_CACHE[id]);
     if (!box.dataset.loaded) {
       btn._nalagam = true; btn.classList.add('nalaga');
       try { await naloziDetajl(box, id); }
-      catch (e) { box.innerHTML = '<div class="a-det-in"><div class="a-det-pad"><p class="u-sub">Napaka pri nalaganju.</p></div></div>'; }
+      catch (e) { box.innerHTML = '<div class="a-det-in"><div class="a-det-pad"><p class="u-sub">Napaka pri nalaganju</p></div></div>'; }
       btn._nalagam = false; btn.classList.remove('nalaga');
       if (!btn.isConnected || _okno) return;   // vmes izrisano na novo ali že odprto
     }
     const kont = btn.closest('#zadnji') ? '#zadnji' : '#arhivList';   // tudi zadnji listi na Domov
     oknoOdpri(btn, box, () => document.querySelector(kont + ' .a-row[data-id="' + String(id).replace(/"/g, '\\"') + '"]'), { varuj: 'Shrani spremembe?', zavrzi: () => risiListDetajl(box) });
+    if (izPomnilnika) osveziOdprtList();
   }
 
   // Po shranjevanju se arhiv izriše na novo in razprta kartica se ob tem zapre.
@@ -5913,15 +6237,17 @@
   // nižje. Zato shranjeni list poiščemo, ga razpremo in pripeljemo nazaj predse.
   async function pokaziList(id) {
     if (!id) return;
+    // Urejeni list: okno ostane odprto in pokaže shranjeno stanje.
+    const vOknu = !!(_okno && !_okno.zapiram && _okno.id === String(id));
+    if (vOknu) { try { await naloziDetajl(_okno.vsebina, String(id)); } catch (e) {} }
     const row = document.querySelector('#arhivList .a-row[data-id="' + String(id).replace(/"/g, '\\"') + '"]');
+    if (row && !row.offsetParent) return;   // odprto z Domova
     if (!row) {
+      if (vOknu) return;
       // Po spremembi datuma ali stranke je list lahko padel iz trenutnega filtra.
       const l = $('arhivList'); if (l) try { l.scrollIntoView({ behavior: 'smooth', block: 'start' }); } catch (e) {}
       return;
     }
-    // Urejeni list: okno ostane odprto in pokaže shranjeno stanje.
-    const vOknu = !!(_okno && _okno.id === String(id));
-    if (vOknu) { try { await naloziDetajl(_okno.vsebina, String(id)); } catch (e) {} }
     // Merimo in poudarimo VRSTICO, ne ovojnice .lcell — ta je v seznamskem pogledu
     // display:contents in nima okvirja, zato bi bile njene mere same ničle.
     // Kartica naj bo na sredini zaslona: pri novem listu jo vidiš takoj, pri urejenem
@@ -5944,7 +6270,7 @@
   function risiListDetajl(box) {
     const items = box._items || [];
     const n = box._note || {};
-    const seznam = items.length ? '<ul>' + items.map(p => `<li><span title="${escape_(p.naziv)}">${escape_(p.naziv)}</span><b>${stevilo(p.kosov)}</b></li>`).join('') + '</ul>' : '<p class="u-sub">Ta spremni list nima postavk.</p>';
+    const seznam = items.length ? '<ul>' + items.map(p => `<li><span title="${escape_(p.naziv)}">${escape_(p.naziv)}</span><b>${stevilo(p.kosov)}</b></li>`).join('') + '</ul>' : '<p class="u-sub">Ta spremni list nima postavk</p>';
     // izpisano je le, kar odstopa: izredni prevoz in list, ki ni nastal v aplikaciji
     const pod = (n.transport === 'izredni' ? ['<span class="prevoz-znak izr">Izredni prevoz</span>'] : []).concat(OSEBJE && n.source === 'portal' ? ['Ustvarjeno v portalu'] : []);
     const podatki = pod.length ? '<p class="a-podatki">' + pod.join(' · ') + '</p>' : '';
@@ -5954,67 +6280,64 @@
     box.innerHTML = '<div class="a-det-in"><div class="a-det-pad">' + seznam + podatki + popravek + opombeAppHtml(n) + opombaHtml(n) + gumbi + '</div></div>';
     box.querySelector('[data-natisni]').addEventListener('click', () => natisniList(box));
     if (OSEBJE) {
-      box.querySelector('[data-uredi]').addEventListener('click', () => urediList(box));
+      box.querySelector('[data-uredi]').addEventListener('click', () => oknoKoncaj(() => urediList(box)));   // nedokončana interna opomba: najprej vpraša
       box.querySelector('[data-izbrisi]').addEventListener('click', () => izbrisiList(box));
     }
     wireOpomba(box);
     oknoZapomni(box);
   }
 
-  /* ── Opombi iz aplikacije (za stranko + za evidenco), samo prikaz ── */
+  /* ── Opomba, ki je na spremnem listu natisnjena ── */
   function opombeAppHtml(n) {
-    n = n || {};
-    var out = '';
-    if (n.opomba_stranka) out += '<div class="opomba-blok"><div class="opomba-h">Opomba na spremnem listu</div>' +
-      '<div class="opomba-prikaz"><div class="opomba-besedilo" style="white-space:pre-wrap">' + escape_(n.opomba_stranka) + '</div></div></div>';
-    if (OSEBJE && n.opomba_evidenca) out += '<div class="opomba-blok"><div class="opomba-h">Interna opomba</div>' +
-      '<div class="opomba-prikaz"><div class="opomba-besedilo" style="white-space:pre-wrap">' + escape_(n.opomba_evidenca) + '</div></div></div>';
-    return out;
+    return n && n.opomba_stranka ? '<div class="opomba-blok"><div class="opomba-h">Opomba na spremnem listu</div>' +
+      '<div class="opomba-prikaz"><div class="opomba-besedilo">' + escape_(n.opomba_stranka) + '</div></div></div>' : '';
   }
 
-  /* ── Zapisek osebja na spremnem listu (z avtorjem) ── */
+  /* ── Interna opomba (vidi jo le osebje; z avtorjem) ── */
   function opombaHtml(n) {
-    n = n || {};
-    var obst = n.opomba ? '<div class="opomba-prikaz"><div class="opomba-besedilo">' + escape_(n.opomba) + '</div>' +
-      '<div class="opomba-avtor">— ' + escape_(n.opomba_avtor || 'osebje') + (n.opomba_at ? ' · ' + datumcas(n.opomba_at) : '') + '</div></div>' : '';
-    if (!OSEBJE) {
-      return obst ? '<div class="opomba-blok"><div class="opomba-h">Zapisek</div>' + obst + '</div>' : '';
-    }
-    return '<div class="opomba-blok"><div class="opomba-h">Zapisek</div>' +
-      '<textarea class="opomba-vnos" data-opomba rows="2" maxlength="600" placeholder="Dodaj zapisek …" aria-label="Zapisek">' + escape_(n.opomba || '') + '</textarea>' +
-      '<div class="opomba-acts"' + (n.opomba ? '' : ' hidden') + '>' + (n.opomba ? '<span class="opomba-avtor">' + escape_(n.opomba_avtor || 'osebje') + (n.opomba_at ? ' · ' + datumcas(n.opomba_at) : '') + '</span>' +
+    if (!OSEBJE) return '';
+    var t = (n && n.opomba_evidenca) || '';
+    return '<div class="opomba-blok"><div class="opomba-h">Interna opomba</div>' +
+      '<textarea class="opomba-vnos" data-opomba rows="2" maxlength="600" placeholder="Dodaj opombo …" aria-label="Interna opomba">' + escape_(t) + '</textarea>' +
+      '<div class="opomba-acts"' + (t ? '' : ' hidden') + '>' + (t ? '<span class="opomba-avtor">' + escape_([n.opomba_avtor, n.opomba_at ? datumcas(n.opomba_at) : ''].filter(Boolean).join(' · ')) + '</span>' +
       '<button type="button" class="opomba-remove" data-opomba-brisi>Odstrani</button>' : '') +
-      '<button type="button" class="opomba-save" data-opomba-shrani hidden>Shrani zapisek</button>' +
+      '<button type="button" class="opomba-save" data-opomba-shrani hidden>Shrani opombo</button>' +
       '</div><div class="msg" data-opomba-msg role="status" aria-live="polite"></div></div>';
   }
   function wireOpomba(box) {
     if (!OSEBJE) return;
-    var sh = box.querySelector('[data-opomba-shrani]');
-    if (sh) {
-      sh.addEventListener('click', function () { shraniOpombo(box, false); });
-      var ta = box.querySelector('[data-opomba]'), prej = ta.value.trim();
-      ta.addEventListener('input', function () { var isto = ta.value.trim() === prej; sh.hidden = isto; sh.parentNode.hidden = isto && !prej; });
-    }
+    var sh = box.querySelector('[data-opomba-shrani]'), ta = box.querySelector('[data-opomba]'), prej = ta.value.trim();
+    sh.addEventListener('click', function () { shraniOpombo(box, ta.value.trim()); });
+    ta.addEventListener('input', function () { var isto = ta.value.trim() === prej; sh.hidden = isto; sh.parentNode.hidden = isto && !prej; });
     var br = box.querySelector('[data-opomba-brisi]');
-    if (br) br.addEventListener('click', function () { shraniOpombo(box, true); });
+    if (br) br.addEventListener('click', function () { shraniOpombo(box, ''); });
   }
-  async function shraniOpombo(box, izbrisi) {
-    var ta = box.querySelector('[data-opomba]');
-    var m = box.querySelector('[data-opomba-msg]');
-    var txt = izbrisi ? '' : (ta ? ta.value.trim() : '');
-    if (m) { m.className = 'msg show'; m.textContent = 'Shranjujem …'; }
-    var novo = {
-      opomba: txt || null,
-      opomba_avtor: txt ? (JAZIME || 'osebje') : null,
-      opomba_at: txt ? new Date().toISOString() : null
+  async function shraniOpombo(box, txt) {
+    var m = box.querySelector('[data-opomba-msg]'), id = box._id, n = box._note || {};
+    var prej = { opomba_evidenca: n.opomba_evidenca || null, opomba_avtor: n.opomba_avtor || null, opomba_at: n.opomba_at || null };
+    var zapisi = async function (novo, vseeno) {
+      var q = sb.from('delivery_notes').update(novo).eq('id', id);
+      if (!vseeno) q = n.opomba_at ? q.eq('opomba_at', n.opomba_at) : q.is('opomba_at', null);
+      var r = await q.select('id');
+      if (r.error) return r.error;
+      if (!(r.data || []).length) {   // opombo je medtem spremenil kdo drug
+        var z = (await sb.from('delivery_notes').select('opomba_evidenca,opomba_avtor,opomba_at').eq('id', id).maybeSingle()).data;
+        if (!z || vseeno) return new Error('Spremni list je medtem izbrisan.');
+        var moje = await potrdiModal({ naslov: 'Opomba je medtem spremenjena', sporocilo: [z.opomba_avtor, z.opomba_at ? datumcas(z.opomba_at) : ''].filter(Boolean).join(' · ') + (z.opomba_evidenca ? '\n\n' + z.opomba_evidenca : ''), potrdi: 'Shrani moje', preklici: 'Nazaj' });
+        if (!moje) return false;
+        prej = z; return zapisi(novo, true);
+      }
+      Object.assign(n, novo);
+      var li = LISTI.find(function (l) { return l.id === id; }); if (li) Object.assign(li, novo);
+      logDodaj('Arhiv', novo.opomba_evidenca ? 'Interna opomba' : 'Interna opomba odstranjena', 'Spremni list ' + (n.number || '') + (novo.opomba_evidenca ? ': »' + novo.opomba_evidenca + '«' : ''));
+      if (box._id === id && !box.querySelector('.ur-form')) risiListDetajl(box);
+      return null;
     };
-    var r = await sb.from('delivery_notes').update(novo).eq('id', box._id);
-    if (r && r.error) { if (m) { m.className = 'msg bad show'; m.textContent = napakaBesedilo(r.error); } return; }
-    // Posodobi lokalno stanje in ponovno izriši detajl.
-    Object.assign(box._note, novo);
-    var li = LISTI.find(function (l) { return l.id === box._id; }); if (li) Object.assign(li, novo);
-    logDodaj('Arhiv', izbrisi ? 'Zapisek odstranjen' : 'Zapisek', 'Spremni list ' + ((box._note && box._note.number) || '') + (txt ? ': »' + txt + '«' : ''));
-    risiListDetajl(box);
+    m.className = 'msg show'; m.textContent = 'Shranjujem …';
+    var e = await zapisi({ opomba_evidenca: txt || null, opomba_avtor: txt ? (JAZIME || 'osebje') : null, opomba_at: txt ? new Date().toISOString() : null });
+    if (e === false) { m.className = 'msg'; m.textContent = ''; return; }
+    if (e) { m.className = 'msg bad show'; m.textContent = napakaKratko(e); return; }
+    if (!txt) toast('Opomba je odstranjena', { besedilo: 'Razveljavi', ob: async function () { var e2 = await zapisi(prej); if (e2) toast(napakaBesedilo(e2)); } });
   }
 
   function razcleniStevilko(s) {
@@ -6030,85 +6353,170 @@
   async function izbrisiList(box) {
     var _ok = await potrdiModal({ naslov: 'Izbriši spremni list?', sporocilo: [box._note.number, ORGIME[box._note.org_id]].filter(Boolean).join(' · ') + '\n\nObnoviš ga lahko 30 dni.', potrdi: 'Izbriši', nevarno: true });
     if (!_ok) return;
-    box.innerHTML = '<p class="u-sub">Brišem …</p>';
-    try {
-      if (_softDelDN) {
-        // Soft-delete (koš): podatek OSTANE, samo skrit. Postavke pustimo (za obnovitev).
-        var r = await sb.from('delivery_notes').update({ deleted_at: new Date().toISOString() }).eq('id', box._id);
-        if (r.error) throw r.error;
-      } else {
-        // Rezerva, če migracija 50 (deleted_at) še ni zagnana → staro dokončno brisanje.
-        var r2 = await sb.from('delivery_notes').delete().eq('id', box._id);   // postavke izbriše baza (ON DELETE CASCADE)
-        if (r2.error) throw r2.error;
-      }
-      pozabiPostavke(box._id);
-      logDodaj('Arhiv', 'Izbrisano', 'Spremni list ' + ((box._note && box._note.number) || '') + (_softDelDN ? ' (v koš)' : ''));
-      { const _izbId = box._id; toast('Spremni list je izbrisan', _softDelDN ? { besedilo: 'Razveljavi', ob: () => spremniObnovi(_izbId, true) } : null); }
-      await naloziListe();
-      risiArhiv();
-    } catch (e) {
-      box.innerHTML = '<p class="u-sub">Napaka pri brisanju: ' + escape_(e.message || e) + '</p>';
-    }
+    const id = box._id, g = box.querySelector('[data-izbrisi]'); if (g) { g.disabled = true; g.classList.add('nalaga'); }
+    // koš: podatek ostane (s postavkami), samo skrit. Rezerva brez stolpca deleted_at (migracija 50) briše dokončno.
+    const r = await sb.from('delivery_notes').update({ deleted_at: new Date().toISOString() }).eq('id', id);
+    if (r.error) { toast(napakaBesedilo(r.error)); if (g) { g.disabled = false; g.classList.remove('nalaga'); } return; }
+    pozabiPostavke(id);
+    logDodaj('Arhiv', 'Izbrisano', 'Spremni list ' + ((box._note && box._note.number) || '') + ' (v koš)');
+    toast('Spremni list je izbrisan', { besedilo: 'Razveljavi', ob: () => spremniObnovi(id, true) });
+    LISTI = LISTI.filter(l => l.id !== id);
+    listiZnova();   // kartice ni več: okno se zapre
+    await naloziListe();
+    listiZnova();
   }
+  // Seznam in Domov po spremembi lista (okno je lahko odprto iz obeh)
+  function listiZnova() { risiArhiv(); if (!$('sec-domov').classList.contains('hidden')) risiPregled(true); }
 
-  // Naloži artikle stranke (id, naziv, koda) za spustni seznam postavk v Arhivu.
+  // Artikli izbrane stranke za postavke (id, naziv, šifra, koda, teža). Vrne false, če je med branjem izbrana druga stranka.
   async function nalozArtSez(box) {
-    const os = box.querySelector('[data-org]');
-    const org_id = os ? os.value : '';
-    box._arts = [];
-    box._artsOrg = org_id;        // za katero stranko je ta seznam
-    box._artsNapaka = null;
-    if (!org_id) return;
-    await nalozicenik();
-    try {
-      let data;
-      const _r = await sb.from('articles').select('id,name,cena_sifra,teza').eq('org_id', org_id).order('sort_order');
-      if (_r.error) { data = (await sb.from('articles').select('id,name,cena_sifra').eq('org_id', org_id).order('sort_order')).data; }
-      else data = _r.data;
-      var vid = {};
-      box._arts = [];
-      (data || []).forEach(function (a) {
-        if (a.cena_sifra != null) { if (vid[a.cena_sifra]) return; vid[a.cena_sifra] = true; } // brez podvojenih (isti artikel)
-        box._arts.push({ id: a.id, name: a.name || '', koda: (a.cena_sifra != null && CENIKMAP && CENIKMAP[a.cena_sifra]) ? normId(CENIKMAP[a.cena_sifra].koda) : '', sifra: a.cena_sifra, teza: (a.teza != null && a.teza !== '') ? parseFloat(a.teza) : null });
-      });
-      // dodaj LASTNE artikle stranke (pricelist z org_id te stranke), ki še nimajo članstva
-      (CENIK || []).forEach(function (x) {
-        if (x.org_id === org_id && !vid[x.sifra]) { vid[x.sifra] = true; box._arts.push({ id: null, name: x.naziv || '', koda: normId(x.koda), sifra: x.sifra, teza: (x.teza != null && x.teza !== '') ? parseFloat(x.teza) : null }); }
-      });
-      // UPORABA PO STRANKI iz obstoječe evidence: skupno opranih kosov na artikel
-      // (RPC stranka_kosi — isti podatek kot v razdelku Stranke). Uporabo uporabimo le
-      // za FILTER (skrij artikle, ki jih stranka (skoraj) ne uporablja), VRSTNI RED pa
-      // ostane enak kot v ceniku (sort_order) — ne po pogostosti.
+    const os = box.querySelector('[data-org]'), org_id = os ? os.value : '';
+    const sez = { arts: [], stari: {}, uporaba: false, napaka: null };
+    if (org_id) {
       try {
-        var kosMap = {};
-        var _kr = await sb.rpc('stranka_kosi', { p_org: org_id });
-        if (_kr && !_kr.error) (_kr.data || []).forEach(function (x) { kosMap[x.article_id] = Number(x.kosov) || 0; });
-        box._arts.forEach(function (a, i) { a._u = (a.id && kosMap[a.id]) ? kosMap[a.id] : 0; a._i0 = i; });
-        box._imaUporabo = box._arts.some(function (a) { return a._u > 0; });
-        box._arts.sort(function (x2, y2) { return x2._i0 - y2._i0; });   // vrstni red kot v ceniku
-      } catch (e2) { box._imaUporabo = false; }
-    } catch (e) {
-      // Prej se je napaka požrla in seznam je ostal prazen — videti je bilo, kot da
-      // stranka nima artiklov. Zdaj razlog zabeležimo in ga tudi pokažemo.
-      box._arts = [];
-      box._artsNapaka = (e && e.message) || String(e);
-      try { console.warn('[artikli] seznama za stranko ni bilo mogoče naložiti:', e); } catch (_) {}
+        const [, r, k] = await Promise.all([nalozicenik(),
+          sb.from('articles').select('id,name,cena_sifra,teza,aktiven').eq('org_id', org_id).order('sort_order').order('id'),
+          sb.rpc('stranka_kosi', { p_org: org_id })]);
+        if (r.error) throw r.error;
+        const kosov = {}, vid = {}, kg = t => t != null && t !== '' ? parseFloat(t) : null, koda = s => s != null && CENIKMAP && CENIKMAP[s] ? normId(CENIKMAP[s].koda) : '';
+        if (k && !k.error) (k.data || []).forEach(x => { kosov[x.article_id] = Number(x.kosov) || 0; });
+        (r.data || []).forEach(a => {
+          const z = { id: a.id, name: a.name || '', koda: koda(a.cena_sifra), sifra: a.cena_sifra, teza: kg(a.teza), _u: kosov[a.id] || 0 };
+          if (a.aktiven === false) { sez.stari[a.id] = z; return; }   // izbrisan iz cenika, na starih listih pa ostane
+          if (a.cena_sifra != null) { if (vid[a.cena_sifra]) return; vid[a.cena_sifra] = 1; }
+          sez.arts.push(z);
+        });
+        // lastni artikli stranke, ki povezave še nimajo
+        (CENIK || []).forEach(x => { if (x.org_id === org_id && !vid[x.sifra]) sez.arts.push({ id: null, name: x.naziv || '', koda: normId(x.koda), sifra: x.sifra, teza: kg(x.teza), _u: 0 }); });
+        // kar je stranka že imela na listih: nov list ponudi le te, v vrstnem redu cenika
+        sez.uporaba = sez.arts.some(a => a._u > 0);
+      } catch (e) { sez.arts = []; sez.stari = {}; sez.napaka = napakaKratko(e); try { console.warn('[artikli] seznama za stranko ni bilo mogoče naložiti:', e); } catch (_) {} }
     }
+    if (os && os.value !== org_id) return false;
+    box._arts = sez.arts; box._artStari = sez.stari; box._imaUporabo = sez.uporaba; box._artsNapaka = sez.napaka;
+    return true;
   }
-  // Polje »Leto« je skrito — letnica je že v datumu — shranjevanje pa ga bere,
-  // zato sledi datumu. Velja za nov list in za urejanje obstoječega.
+  // Postavke v obrazcu (nov list in urejanje): izbirnik artikla, količina, vrstni red. Menjava stranke naloži njene
+  // artikle s praznimi količinami, tudi ob vrnitvi na prejšnjo stranko: tuje postavke in številke ne ostanejo.
+  function postavkeVnos(box, vrstniRed) {
+    const pBox = box.querySelector('[data-postavke]'), os = box.querySelector('[data-org]'), osvezi = () => osveziKgPrikaz(box);
+    // cur = artikel iz seznama ali postavka lista. Istoimenska artikla ločita id in šifra; po imenu le, kadar povezave ni.
+    const moznosti = (sel, cur) => {
+      const arts = box._arts || [], ime = String((cur && (cur.name || cur.naziv)) || '').trim(), id = cur && (cur.id || cur.artId);
+      let i = cur ? arts.indexOf(cur) : -1;
+      if (i < 0 && id) i = arts.findIndex(a => a.id && String(a.id) === String(id));
+      if (i < 0 && ime) i = arts.findIndex(a => a.name.trim() === ime);
+      const o = (a, izbran, napis) => '<option value="' + escape_(a.name) + '" data-aid="' + escape_(String(a.id || '')) + '" data-sifra="' + escape_(String(a.sifra != null ? a.sifra : '')) + '" data-teza="' + escape_(String(a.teza != null ? a.teza : '')) + '" data-koda="' + escape_(a.koda || '') + '"' + (izbran ? ' selected' : '') + '>' + escape_(napis || a.name) + '</option>';
+      const star = ime && i < 0 ? (id && (box._artStari || {})[id]) || { name: ime } : null;
+      sel.innerHTML = (star ? o(star, true, star.name + (star.id ? ' · ni več v ceniku' : ' · star zapis')) : '') + '<option value="">Izberi artikel</option>' + arts.map((a, j) => o(a, j === i)).join('');
+    };
+    const dodaj = (cur, kosov) => {
+      const row = document.createElement('div');
+      row.className = 'ur-post';
+      row.innerHTML = `<button type="button" class="ur-grip dnd-handle" tabindex="-1" title="Povleci za razvrščanje" aria-label="Razvrsti">${DND_ICON}</button><span class="ur-pid" data-pid aria-hidden="true"></span><select data-pn class="ur-pn" aria-label="Artikel"></select><input type="number" inputmode="numeric" min="0" step="1" aria-label="Količina (kosov)" data-pk placeholder="kos" value="${kosov == null ? '' : kosov}"><button type="button" class="ur-del" data-del tabindex="-1" title="Odstrani vrstico" aria-label="Odstrani vrstico">${IKO_ZAPRI}</button>`;
+      const sel = row.querySelector('[data-pn]'), pk = row.querySelector('[data-pk]');
+      moznosti(sel, cur); _osveziPid(row);
+      row.querySelector('[data-del]').addEventListener('click', () => { row.remove(); osvezi(); });
+      sel.addEventListener('change', () => { if (_dvojnikArtikla(row)) { sel.value = ''; toast('Ta artikel je že na seznamu.'); } osvezi(); _ocenaPostavke(row); _osveziPid(row); });
+      pk.addEventListener('input', () => { if (vrstniRed) _vnosRed(box, row); osvezi(); _ocenaPostavke(row); });
+      pk.addEventListener('keydown', _pkEnter);
+      pBox.appendChild(row);
+      if (vrstniRed) _vnosRed(box, row);
+      _ocenaPostavke(row);
+      dndSort(pBox, '.ur-post', '.ur-grip', osvezi);
+    };
+    const premade = () => {
+      pBox.innerHTML = '';
+      if (box._artsNapaka) {
+        pBox.innerHTML = '<p class="msg bad show">' + escape_(box._artsNapaka) + '</p><button type="button" class="link-btn" data-znova>Poskusi znova</button>';
+        pBox.querySelector('[data-znova]').addEventListener('click', nalozi);
+      } else {
+        (box._imaUporabo ? box._arts.filter(a => a._u > 0) : box._arts || []).forEach(a => { if (a.name) dodaj(a); });
+        if (!pBox.children.length) dodaj();
+      }
+      osvezi();
+    };
+    const nalozi = async () => {
+      pBox.innerHTML = NALAGANJE;
+      if (await nalozArtSez(box) && pBox.isConnected) premade();
+    };
+    if (os) os.addEventListener('change', nalozi);
+    return { dodaj, premade, osvezi };
+  }
+  // Vrstice obrazca → postavke: prazne se preskočijo, isti artikel se sešteje. Količina brez artikla je napaka (vrne vrstico).
+  function beriPostavke(vrstice) {
+    let napaka = null;
+    const post = zdruziPodvojene(vrstice.map(r => {
+      const sel = r.querySelector('[data-pn]'), opt = sel && sel.selectedOptions && sel.selectedOptions[0], naziv = (sel ? sel.value : '').trim();
+      const kosov = parseInt(r.querySelector('[data-pk]').value, 10) || 0;
+      if (!naziv && kosov > 0 && !napaka) napaka = r;
+      return { naziv, kosov, artId: opt && opt.dataset.aid ? opt.dataset.aid : null, sifra: opt && opt.dataset.sifra ? parseInt(opt.dataset.sifra, 10) : null, koda: opt && opt.value ? (opt.dataset.koda || '') : '' };
+    }).filter(p => p.naziv && p.kosov > 0));
+    return { post, napaka };
+  }
+  // Postavke za zapis: artikel brez povezave s stranko jo dobi, star zapis se poveže po imenu.
+  async function postavkeVrstice(org_id, postavke) {
+    const { data, error } = await sb.from('articles').select('id,name,aktiven').eq('org_id', org_id).order('aktiven').order('id');   // dejavni so zadnji: pri istem imenu obveljajo
+    if (error) throw error;
+    const poImenu = {}; let novi = false;
+    (data || []).forEach(a => { poImenu[(a.name || '').trim().toLowerCase()] = a.id; });
+    for (const p of postavke) {
+      if (p.artId || p.sifra == null || isNaN(p.sifra)) continue;
+      const r = await sb.rpc('artikel_strankam', { p_sifra: p.sifra, p_orgs: [org_id] });
+      if (r.error) throw r.error;
+      if (r.data && r.data[0]) { p.artId = r.data[0].id; novi = true; }
+    }
+    if (novi) naloziClane(true).catch(() => {});
+    return postavke.map((p, i) => ({ article_name: p.naziv, article_id: p.artId || poImenu[p.naziv.trim().toLowerCase()] || null, pieces: p.kosov, sort_order: i }));
+  }
+  // Naslednja prosta številka v letu: najprej iz naloženih listov, nato iz baze, ki pozna tudi
+  // številke, ki jih je tablica rezervirala in še ne poslala (70_rezervacija_stevilk.sql).
+  function prostaLokalno(leto) {
+    let najv = 0;
+    LISTI.forEach(l => { const d = String(l.number || '').split('/'); if ((parseInt(d[1], 10) || 0) === leto) najv = Math.max(najv, parseInt(d[0], 10) || 0); });
+    return najv + 1;
+  }
+  async function prostaStevilka(leto) {
+    let r = null;
+    try { r = await Promise.race([sb.rpc('app_prosta_stevilka', { p_leto: leto }), new Promise(ok => setTimeout(() => ok(null), 2500))]); } catch (e) {}
+    return Math.max(prostaLokalno(leto), r && typeof r.data === 'number' ? r.data : 0);
+  }
+  // Polje »Leto« je skrito — letnica je že v datumu — shranjevanje pa ga bere, zato sledi datumu.
+  // Številke tečejo za vsako leto posebej, zato se z letom zamenja tudi številka: januarja bi se
+  // sicer list za 31. december shranil pod januarsko. Vrnitev na prejšnje leto vrne prejšnjo.
+  // Velja za nov list in za urejanje obstoječega.
   function letoIzDatuma(box) {
     const dIn = box.querySelector('[data-datum]');
     const lIn = box.querySelector('[data-leto]');
+    const sIn = box.querySelector('[data-seq]');
     if (!dIn || !lIn) return;
-    const uskladi = function () {
+    const poLetu = {};
+    const uskladi = async function () {
       const l = (dIn.value || '').slice(0, 4);
-      if (/^\d{4}$/.test(l)) lIn.value = l;
+      if (!/^20\d\d$/.test(l) || l === lIn.value) return;   // med tipkanjem letnice so vmesne vrednosti (0002, 0020 …)
+      if (sIn) poLetu[lIn.value] = sIn.value;
+      lIn.value = l;
+      if (!sIn) return;
+      const nastavi = function (v) { sIn.value = v; sIn.dispatchEvent(new Event('samodejno')); sIn.dispatchEvent(new Event('input', { bubbles: true })); };
+      if (poLetu[l]) { nastavi(poLetu[l]); return; }
+      nastavi(prostaLokalno(+l));   // takoj, da »Naprej« nikoli ne prebere številke drugega leta
+      const zacasna = sIn.value, p = await prostaStevilka(+l);
+      if (lIn.value !== l || sIn.value !== zacasna) return;   // vmes je spet drugo leto ali vpisana številka
+      if (String(p) !== zacasna) nastavi(p);
+      if (dIn.isConnected) toast('Nova številka: ' + p + '/' + l);
     };
     dIn.addEventListener('input', uskladi);
     dIn.addEventListener('change', uskladi);
   }
 
+  // Številka, ki jo že ima drug spremni list: povej takoj ob vpisu, ne šele ob shranjevanju (bazo varuje enolični indeks)
+  function stevilkaZasedena(s, l) { return 'Številka ' + s + '/' + l + ' je že uporabljena'; }
+  function stevilkaProsta(box, id) {
+    const sIn = box.querySelector('[data-seq]'), s = parseInt(sIn.value, 10), l = box.querySelector('[data-leto]').value;
+    if (!s || !LISTI.some(x => x.id !== id && String(x.number) === s + '/' + l)) return true;
+    napakaObr(box.querySelector('[data-msg]'), stevilkaZasedena(s, l), sIn);
+    return false;
+  }
   // ── Glava lista pred postavkami (samo NOV list) ─────────────────────────
   // Pri NOVEM listu se stranka, datum in številka privzamejo (prazna, danes,
   // naslednja prosta) in jih je lahko spregledati. List, vpisan za nazaj, pod
@@ -6134,7 +6542,8 @@
     vrata.className = 'ur-dv';
     vrata.innerHTML = '<span class="ur-dv-txt">Potrdi</span>'
       + '<span class="ur-dv-polja"></span>';
-    pBox.parentNode.insertBefore(vrata, pBox);
+    const nadPostavkami = pBox.previousElementSibling;
+    pBox.parentNode.insertBefore(vrata, nadPostavkami && nadPostavkami.classList.contains('ur-pod') ? nadPostavkami : pBox);
     const polja = vrata.querySelector('.ur-dv-polja');
 
     letoIzDatuma(box);
@@ -6143,6 +6552,7 @@
     const vsiOsvezi = function () { kosi.forEach(function (k) { k.osvezi(); }); };
     const potrdi = function (k) {
       if (!k.el.value || k.ok) return;
+      if (k.el === sIn && !stevilkaProsta(box)) return;
       k.ok = true;
       k.gumb.classList.add('on');
       k.gumb.setAttribute('aria-pressed', 'true');
@@ -6180,6 +6590,9 @@
       el.classList.add('dv-treba');
       gumb.addEventListener('click', function () { potrdi(k); });
       el.addEventListener('input', vsiOsvezi);
+      el.addEventListener('samodejno', function () {   // številko je zamenjal portal (drugo leto): prejšnja potrditev ne velja
+        k.ok = false; gumb.classList.remove('on'); gumb.setAttribute('aria-pressed', 'false'); el.classList.add('dv-treba');
+      });
       el.addEventListener('change', function () { potrdi(k); vsiOsvezi(); });
       kosi.push(k);
     };
@@ -6194,12 +6607,20 @@
     kos(sIn, 'Št.', function () { return sIn.value + (lIn && lIn.value ? '/' + lIn.value : ''); });
     if (!kosi.length) { vrata.remove(); odkleni(); }
   }
-  async function urediList(box) {
+  function opombePolja(n) {
+    return '<div class="ur-opomba"><label class="ur-f"><span>Opomba na spremnem listu</span><textarea class="ur-opomba-txt" data-opomba-stranka rows="2" maxlength="600">' + escape_(n.opomba_stranka || '') + '</textarea></label>' +
+      '<label class="ur-f"><span>Interna opomba</span><textarea class="ur-opomba-txt" data-opomba-interno rows="2" maxlength="600">' + escape_(n.opomba_evidenca || '') + '</textarea></label></div>';
+  }
+  async function urediList(box, sveze) {
     oknoZapomni(box, true);
-    const n = box._note;
+    const n = box._note, glava = x => JSON.stringify([x.org_id, x.number, x.doc_date, x.transport, x.opomba_stranka, x.opomba_evidenca, x.popravljeno_at]), prej = glava(n);
+    // popravek izhaja iz zadnjega stanja v bazi: shranjene postavke bi prepisale, kar je medtem popravila tablica ali sodelavec
+    const branje = sveze ? null : svezListi([box._id]).then(po => ({ list: po[box._id] }), e => ({ napaka: e }));
     const st = razcleniStevilko(n.number);
     const dnes = n.doc_date || danes10();
-    const orgOpt = ORGSEZNAM.map(o => `<option value="${o.id}"${o.id === n.org_id ? ' selected' : ''}>${escape_(o.name)}</option>`).join('');
+    // stranka lista je lahko medtem izbrisana: ostane izbrana, sicer bi se list ob shranjevanju preselil k prvi na seznamu
+    const orgOpt = (n.org_id && !ORGSEZNAM.some(o => o.id === n.org_id) ? `<option value="${n.org_id}" selected>${escape_(ORGIME[n.org_id] || '—')}</option>` : '') +
+      ORGSEZNAM.map(o => `<option value="${o.id}"${o.id === n.org_id ? ' selected' : ''}>${escape_(o.name)}</option>`).join('');
     box.innerHTML = `<div class="ur-form">
       <label class="ur-f"><span>Stranka</span><select data-org>${orgOpt}</select></label>
       <div class="ur-grid nl-2">
@@ -6207,90 +6628,43 @@
         <label class="ur-f" hidden><span>Leto</span><input type="number" data-leto value="${st.leto}"></label>
         <label class="ur-f"><span>Datum</span><input type="date" data-datum value="${escape_(dnes)}"></label>
       </div>
-      <p class="nl-izdal">Izdal: <b>${escape_(n.issued_name || '—')}</b><input type="hidden" data-izdal value="${escape_(n.issued_name || '')}"></p>
+      <p class="nl-izdal">Izdal: <b>${escape_(n.issued_name || '—')}</b></p>
       <div class="ur-f"><span>Vrsta prevoza</span>${segPrevoz(n.transport)}</div>
       <p class="ur-pod">Postavke</p>
-      <div data-postavke></div>
-      <button type="button" class="ur-add" data-dodaj>${IKO_T_PLUS}Dodaj postavko</button>
-      <div class="u-acts nl-akc"><div class="nl-sum"><b data-sum-kos>0 kosov</b><output class="ur-kg-auto" data-teza-auto></output></div><button type="button" class="ur-save" data-shrani>Shrani</button><button type="button" data-preklici>Prekliči</button><p class="u-sub ur-msg" data-msg></p></div></div>`;
+      <div data-postavke>${NALAGANJE}</div>
+      <button type="button" class="ur-add" data-dodaj hidden>${IKO_T_PLUS}Dodaj postavko</button>
+      ${opombePolja(n)}
+      <div class="u-acts nl-akc"><div class="nl-sum"><b data-sum-kos>0 kosov</b><output class="ur-kg-auto" data-teza-auto></output></div><button type="button" class="ur-save" data-shrani disabled>Shrani</button><button type="button" data-preklici>Prekliči</button><p class="u-sub ur-msg" data-msg></p></div></div>`;
     const pBox = box.querySelector('[data-postavke]');
-    await nalozArtSez(box);
-    function napolniPn(sel, curName, curId) {
-      var arts = box._arts || [];
-      // Najprej poveži po ID artikla — preimenovan artikel se prepozna in dobi novo ime (brez »star zapis«).
-      var poId = null;
-      if (curId != null && curId !== '') { for (var _i = 0; _i < arts.length; _i++) { if (arts[_i].id != null && String(arts[_i].id) === String(curId)) { poId = arts[_i]; break; } } }
-      var matched = !!poId || arts.some(function (a) { return a.name === curName; });
-      var opts = '';
-      if (curName && !matched) opts += '<option value="' + escape_(curName) + '" data-aid="" selected>' + escape_(curName) + ' — star zapis</option>';
-      opts += '<option value="">Izberi artikel</option>';
-      arts.forEach(function (a) {
-        var lab = a.name;
-        var izb = poId ? (a === poId) : (a.name === curName);
-        opts += '<option value="' + escape_(a.name) + '" data-aid="' + escape_(String(a.id || '')) + '" data-sifra="' + escape_(String(a.sifra != null ? a.sifra : '')) + '" data-teza="' + escape_(String(a.teza != null ? a.teza : '')) + '" data-koda="' + escape_(a.koda || '') + '"' + (izb ? ' selected' : '') + '>' + escape_(lab) + '</option>';
-      });
-      sel.innerHTML = opts;
-    }
-    const osveziKg = () => osveziKgPrikaz(box);
-    const dodajVrstico = (naziv = '', kosov = '', artId = '') => {
-      const row = document.createElement('div');
-      row.className = 'ur-post';
-      row.innerHTML = `<button type="button" class="ur-grip dnd-handle" tabindex="-1" title="Povleci za razvrščanje" aria-label="Razvrsti">${DND_ICON}</button><span class="ur-pid" data-pid aria-hidden="true"></span><select data-pn class="ur-pn" aria-label="Artikel"></select><input type="number" inputmode="numeric" min="0" step="1" aria-label="Količina (kosov)" data-pk placeholder="kos" value="${kosov}"><button type="button" class="ur-del" data-del tabindex="-1" title="Odstrani vrstico" aria-label="Odstrani vrstico">${IKO_ZAPRI}</button>`;
-      napolniPn(row.querySelector('[data-pn]'), naziv, artId);
-      _osveziPid(row);
-      row.querySelector('[data-del]').addEventListener('click', () => { row.remove(); osveziKg(); });
-      row.querySelector('[data-pn]').addEventListener('change', () => { if (_dvojnikArtikla(row)) { var s = row.querySelector('[data-pn]'); if (s) s.value = ''; toast('Ta artikel je že na seznamu.'); } osveziKg(); _ocenaPostavke(row); _osveziPid(row); });
-      row.querySelector('[data-pk]').addEventListener('input', () => { osveziKg(); _ocenaPostavke(row); });
-      row.querySelector('[data-pk]').addEventListener('keydown', _pkEnter);
-      pBox.appendChild(row);
-      _ocenaPostavke(row);
-      dndSort(pBox, '.ur-post', '.ur-grip', osveziKg);   // povleci za vrstni red
-    };
-    (box._items || []).forEach(p => dodajVrstico(p.naziv, p.kosov, p.artId));
-    if (!(box._items || []).length) dodajVrstico();
-    osveziKg();
-    box.querySelector('[data-dodaj]').addEventListener('click', () => dodajVrstico());
+    const vnos = postavkeVnos(box);
+    box.querySelector('[data-dodaj]').addEventListener('click', () => vnos.dodaj());
     box.querySelector('[data-preklici]').addEventListener('click', () => oknoKoncaj(() => risiListDetajl(box)));
     box.querySelector('[data-shrani]').addEventListener('click', () => shraniList(box));
     wireSeg(box);
     letoIzDatuma(box);   // vrat s kljukicami tu ni — polja so bila zahtevana že ob nastanku lista
-    // Menjava stranke med urejanjem: VEDNO svež premade seznam izbrane stranke s praznimi
-    // količinami (tudi ob preklopu nazaj na izvirno stranko) — stare postavke in številke ne ostanejo.
-    { const _os = box.querySelector('[data-org]'); if (_os) _os.addEventListener('change', async () => {
-        // Nalaganje artiklov so tri omrežne poizvedbe. Ob hitri dvojni menjavi stranke
-        // sta se dve nalaganji prekrivali in kasnejši odgovor je povozil prejšnjega —
-        // seznam je pripadal napačni stranki ali pa je ostal prazen. Zato si zapomnimo,
-        // katero stranko smo hoteli, in zastarel odgovor zavržemo.
-        const _zelena = _os.value;
-        box._artsSeq = (box._artsSeq || 0) + 1;
-        const _mojaSeq = box._artsSeq;
-        pBox.innerHTML = '<p class="u-sub" style="padding:6px 2px">Nalagam artikle …</p>';
-        await nalozArtSez(box);
-        if (_mojaSeq !== box._artsSeq || _os.value !== _zelena) return;   // vmes spet zamenjana
-        pBox.innerHTML = '';
-        if (box._artsNapaka) {
-          pBox.innerHTML = '<p class="msg bad show" style="margin:6px 0">Artiklov ni bilo mogoče naložiti: ' + escape_(box._artsNapaka) + '</p>';
-          dodajVrstico(); osveziKg();
-          return;
-        }
-        const arts = box._arts || [];
-        let izbor = box._imaUporabo ? arts.filter(a => a._u > 0) : arts;
-        if (!izbor.length) izbor = arts;
-        const vid = {};
-        izbor.forEach(a => {
-          if (!a.name) return;
-          const k = (a.sifra != null && !isNaN(a.sifra)) ? ('s' + a.sifra) : (a.id ? ('a' + a.id) : ('n' + a.name.trim().toLowerCase()));
-          if (vid[k]) return; vid[k] = 1; dodajVrstico(a.name, '');
-        });
-        if (!pBox.children.length) dodajVrstico();
-        osveziKg();
-      }); }
+    box.querySelector('[data-seq]').addEventListener('change', () => stevilkaProsta(box, n.id));
+    if (!await nalozArtSez(box) || !pBox.isConnected) return;   // vmes druga stranka (njeni artikli se že nalagajo) ali preklic
+    if (box._artsNapaka) { toast(box._artsNapaka); risiListDetajl(box); return; }   // brez artiklov bi postavke izgubile povezavo
+    if (branje) {
+      const b = await branje;
+      if (!pBox.isConnected) return;
+      if (b.napaka) { toast(napakaBesedilo(b.napaka)); risiListDetajl(box); return; }
+      if (!b.list) { listIzbrisan(_okno); return; }
+      box._note = b.list.note; box._items = b.list.items;
+      if (glava(box._note) !== prej) { urediList(box, true); return; }
+    }
+    pBox.innerHTML = '';
+    (box._items || []).forEach(p => vnos.dodaj(p, p.kosov));
+    if (!pBox.children.length) vnos.dodaj();
+    vnos.osvezi();
+    box.querySelector('[data-dodaj]').hidden = false; box.querySelector('[data-shrani]').disabled = false;
     oknoZapomni(box);
   }
 
   async function shraniList(box) {
     const q = s => box.querySelector(s);
-    const msg = q('[data-msg]');
+    const msg = q('[data-msg]'), gumb = q('[data-shrani]');
+    if (gumb.disabled) return;
     const org_id = q('[data-org]').value;
     const seq = parseInt(q('[data-seq]').value, 10);
     const leto = parseInt(q('[data-leto]').value, 10);
@@ -6298,56 +6672,49 @@
     const _kgEl = q('[data-teza-auto]');
     const _kgAuto = _kgEl && _kgEl.dataset.kg !== '' && _kgEl.dataset.kg != null ? Number(_kgEl.dataset.kg) : null;
     if (!org_id) { napakaObr(msg, 'Izberi stranko.', q('[data-org]')); return; }
-    if (!seq || !leto) { napakaObr(msg, 'Vpiši številko in leto.', q('[data-seq]')); return; }
+    if (!seq || !leto) { napakaObr(msg, 'Vpiši številko.', q('[data-seq]')); return; }
     if (!doc_date) { napakaObr(msg, 'Vpiši datum.', q('[data-datum]')); return; }
-    const postavke = zdruziPodvojene([...box.querySelectorAll('.ur-post')].map(r => {
-      const sel = r.querySelector('[data-pn]');
-      const opt = sel && sel.selectedOptions && sel.selectedOptions[0];
-      return {
-        naziv: (sel ? sel.value : '').trim(),
-        artId: opt && opt.dataset.aid ? opt.dataset.aid : null,
-        sifra: opt && opt.dataset.sifra ? parseInt(opt.dataset.sifra, 10) : null,
-        kosov: parseInt(r.querySelector('[data-pk]').value, 10) || 0
-      };
-    }).filter(p => p.naziv && p.kosov > 0));   // prazne premade vrstice (brez količine) preskočimo — enako kot pri novem listu
+    const { post: postavke, napaka } = beriPostavke([...box.querySelectorAll('.ur-post')]);
+    if (napaka) { napakaObr(msg, 'Izberi artikel.', napaka.querySelector('[data-pn]')); return; }
     if (!postavke.length) { napakaObr(msg, 'Vpiši količino vsaj pri enem artiklu.', q('.ur-post [data-pk]')); return; }
     napakaObr(msg, ''); msg.textContent = 'Shranjujem …';
+    gumb.disabled = true; gumb.classList.add('nalaga');
+    const id = box._id;
     try {
-      const { data: arts } = await sb.from('articles').select('id,name').eq('org_id', org_id);
-      const poImenu = {};
-      (arts || []).forEach(a => { poImenu[(a.name || '').trim().toLowerCase()] = a.id; });
-      // za izbrane LASTNE artikle brez članstva ustvari povezavo (veljaven article_id)
-      for (const p of postavke) {
-        if (!p.artId && p.sifra != null && !isNaN(p.sifra)) {
-          const ins = await sb.from('articles').insert({ org_id, name: p.naziv, cena_sifra: p.sifra }).select('id').maybeSingle();
-          if (ins && ins.data) { p.artId = ins.data.id; if (CLANI) CLANI.push({ id: ins.data.id, org_id: org_id, name: p.naziv, cena_sifra: p.sifra, sort_order: null }); }
-        }
-      }
-      const rows = postavke.map(p => ({
-        article_name: p.naziv,
-        article_id: p.artId || poImenu[p.naziv.toLowerCase()] || null,
-        pieces: p.kosov
-      }));
-      // list in postavke v eni transakciji (65_shrani_list.sql)
-      const r = await sb.rpc('app_shrani_list', { p_id: box._id, p_tudi_potrjen: true, p_postavke: rows, p_list: {
+      const rows = await postavkeVrstice(org_id, postavke);
+      const zapis = {
         org_id, doc_seq: seq, doc_year: leto, doc_date,
         weight_kg: _kgAuto,
         transport: beriPrevoz(box),
+        opomba_stranka: q('[data-opomba-stranka]').value.trim() || null,
         popravil: JAZIME || 'osebje',
         popravljeno_at: new Date().toISOString()
-      } });
+      };
+      const interna = q('[data-opomba-interno]');   // le spremenjena (prazna jo izbriše): sicer bi prepisala opombo, ki jo je medtem dodal kdo drug
+      if (interna.value.trim() !== interna.defaultValue.trim()) zapis.opomba_evidenca = interna.value.trim();
+      // list in postavke v eni transakciji (65_shrani_list.sql); _osnova = popravek, iz katerega smo začeli
+      const shrani = osnova => sb.rpc('app_shrani_list', { p_id: id, p_tudi_potrjen: true, p_postavke: rows, p_list: osnova ? Object.assign({ _osnova: (box._note || {}).popravljeno_at || null }, zapis) : zapis });
+      let r = await shrani(true);
+      if (r.error && r.error.hint === 'spremenjen') {
+        const z = (await sb.from('delivery_notes').select('popravil,popravljeno_at').eq('id', id).maybeSingle()).data || {};
+        const moje = await potrdiModal({ naslov: 'List je medtem spremenjen', sporocilo: [z.popravil, z.popravljeno_at ? datumcas(z.popravljeno_at) : ''].filter(Boolean).join(' · '), potrdi: 'Shrani moje', preklici: 'Nazaj' });
+        if (!moje) { msg.textContent = ''; return; }
+        r = await shrani(false);
+      }
+      if (r.error && r.error.hint === 'izbrisan') { naloziListe().then(listiZnova, function () {}); throw new Error('Spremni list je medtem izbrisan.'); }
       if (r.error) throw r.error;
-      delete _POST_CACHE[box._id];   // KLJUČNO: sicer ponovni prikaz/urejanje pokaže stare postavke in jih ob shranjevanju zapiše nazaj
-      pozabiPostavke(box._id);
-      logDodaj('Arhiv', 'Urejeno', 'Spremni list ' + ((box._note && box._note.number) || ''));
+      pozabiPostavke(id);   // sicer ponovni prikaz pokaže stare postavke
+      if (rows.every(x => x.article_id)) STAR_SET.delete(id);   // popravljen »Star zapis« se lahko takoj potrdi
+      logDodaj('Arhiv', 'Urejeno', 'Spremni list ' + seq + '/' + leto);
       toast('Spremni list shranjen');
-      const _vrniSe = box._id;
+      if (_okno && _okno.vsebina === box) _okno.odtis = null;   // shranjeno: ob osvežitvi seznama se okno sme zapreti
       await naloziListe();
-      risiArhiv();
-      pokaziList(_vrniSe);
+      listiZnova();
+      pokaziList(id);
     } catch (e) {
-      napakaObr(msg, /duplicate|unique/i.test(e.message || '') ? 'Številka ' + seq + '/' + leto + ' je že uporabljena za drug spremni list.' : napakaBesedilo(e), /duplicate|unique/i.test(e.message || '') ? q('[data-seq]') : null);
-    }
+      const zasedena = e && (e.code === '23505' || /duplicate|unique/i.test(e.message || ''));
+      napakaObr(msg, zasedena ? stevilkaZasedena(seq, leto) : napakaBesedilo(e), zasedena ? q('[data-seq]') : null);
+    } finally { gumb.disabled = false; gumb.classList.remove('nalaga'); }
   }
 
   /* ══════════ DOKUMENTI (predogled, tisk, PDF) — en slog za vse ══════════
@@ -6440,7 +6807,9 @@
   function sklonListov(n) { var m = n % 100; return stevilo(n) + ' ' + (m === 1 ? 'spremni list' : m === 2 ? 'spremna lista' : (m === 3 || m === 4) ? 'spremni listi' : 'spremnih listov'); }
   function sklonArtiklov(n) { var m = n % 100; return stevilo(n) + ' ' + (m === 1 ? 'artikel' : m === 2 ? 'artikla' : (m === 3 || m === 4) ? 'artikli' : 'artiklov'); }
   function sklonStrank(n) { var m = n % 100; return stevilo(n) + ' ' + (m === 1 ? 'stranka' : m === 2 ? 'stranki' : (m === 3 || m === 4) ? 'stranke' : 'strank'); }
+  function sklonPostavk(n) { var m = n % 100; return stevilo(n) + ' ' + (m === 1 ? 'postavka' : m === 2 ? 'postavki' : (m === 3 || m === 4) ? 'postavke' : 'postavk'); }
   function sklonDni(n) { var m = n % 100; return stevilo(n) + ' ' + (m === 1 ? 'dan' : m === 2 ? 'dneva' : (m === 3 || m === 4) ? 'dnevi' : 'dni'); }
+  function sklonSlik(n) { var m = n % 100; return stevilo(n) + ' ' + (m === 1 ? 'slika' : m === 2 ? 'sliki' : (m === 3 || m === 4) ? 'slike' : 'slik'); }
   function sklonKosov(n) { var m = n % 100; return stevilo(n) + ' ' + (m === 1 ? 'kos' : m === 2 ? 'kosa' : (m === 3 || m === 4) ? 'kosi' : 'kosov'); }
   // »1 redni prevoz«, »2 redna prevoza«, »3 redni prevozi«, »5 rednih prevozov« (vrsta: 'redni' / 'izredni').
   function sklonPrevoz(n, vrsta) {
@@ -6475,7 +6844,7 @@
   function spremniTeloHtml(box) {
     const n = box._note || {};
     const items = box._items || [];
-    const org = ORGSEZNAM.find(o => o.id === n.org_id) || {};
+    const org = ORGVSE[n.org_id] || {};
     const naziv = org.legal_name || org.name || ORGIME[n.org_id] || '—';
     const nazivSek = (org.legal_name && org.name && org.name !== org.legal_name) ? org.name : '';
     const rows = items.length
@@ -6562,17 +6931,14 @@
     oknoZapomni(box, true);
     const nalog = ++_novListNalog, zaprto = () => nalog !== _novListNalog || !_okno || _okno.vsebina !== box;
     const letos = pred ? pred.leto : new Date().getFullYear();
-    let maxSeq = 0;
-    LISTI.forEach(l => { const d = String(l.number || '').split('/'); if ((parseInt(d[1], 10) || 0) === letos) { const sq = parseInt(d[0], 10) || 0; if (sq > maxSeq) maxSeq = sq; } });
-    // baza pozna tudi številke, ki jih je tablica rezervirala in še ne poslala (70_rezervacija_stevilk.sql)
-    try { const r = await Promise.race([sb.rpc('app_prosta_stevilka', { p_leto: letos }), new Promise(ok => setTimeout(() => ok(null), 2500))]); if (r && typeof r.data === 'number' && r.data - 1 > maxSeq) maxSeq = r.data - 1; } catch (e) {}
+    const [prosta] = await Promise.all([pred ? pred.stevilka : prostaStevilka(letos), naloziOrge()]);   // tudi stranke, dodane medtem
     if (zaprto()) return;
     const dnes = danes10();   // lokalni datum (UTC bi med 0. in 2. uro vrnil včeraj)
     const orgOpt = '<option value="">Izberi stranko</option>' + ORGSEZNAM.map(o => `<option value="${o.id}">${escape_(o.name)}</option>`).join('');
     box.innerHTML = `<div class="ur-form">
       <label class="ur-f"><span>Stranka</span><select data-org>${orgOpt}</select></label>
       <div class="ur-grid nl-2">
-        <label class="ur-f"><span>Št.</span><input type="number" data-seq value="${pred ? pred.stevilka : maxSeq + 1}"></label>
+        <label class="ur-f"><span>Št.</span><input type="number" data-seq value="${prosta}"></label>
         <label class="ur-f" hidden><span>Leto</span><input type="number" data-leto value="${letos}"></label>
         <label class="ur-f"><span>Datum</span><input type="date" data-datum value="${(pred && pred.prej_datum) || dnes}"></label>
       </div>
@@ -6581,73 +6947,20 @@
       <p class="ur-pod">Postavke</p>
       <div data-postavke></div>
       <button type="button" class="ur-add" data-dodaj>${IKO_T_PLUS}Dodaj postavko zunaj seznama</button>
-      <div class="ur-opomba">
-        <label class="ur-f"><span>Opomba na spremnem listu</span><textarea class="ur-opomba-txt" data-opomba-stranka rows="2" maxlength="600"></textarea></label>
-        <label class="ur-f"><span>Interna opomba</span><textarea class="ur-opomba-txt" data-opomba-interno rows="2" maxlength="600"></textarea></label>
-      </div>
+      ${opombePolja({})}
       <div class="u-acts nl-akc"><div class="nl-sum"><b data-sum-kos>0 kosov</b><output class="ur-kg-auto" data-teza-auto></output></div><button type="button" class="ur-save" data-shrani>Naprej</button><button type="button" data-preklici>Prekliči</button><p class="u-sub ur-msg" data-msg></p></div></div>`;
-    const pBox = box.querySelector('[data-postavke]');
-    const obrazec = box.querySelector('.ur-form'), nalTrak = document.createElement('div');
-    nalTrak.innerHTML = NALAGANJE; box.insertBefore(nalTrak, obrazec); obrazec.style.display = 'none';
+    box._legacy = 'portal-' + Date.now() + '-' + Math.random().toString(36).slice(2, 7);   // en obrazec = en list, tudi ob ponovnem shranjevanju po izpadu povezave
+    const obrazec = box.querySelector('.ur-form');
     await nalozArtSez(box);
     if (zaprto()) return;
-    function napolniPn(sel, curName) {
-      var arts = box._arts || [];
-      var matched = arts.some(function (a) { return a.name === curName; });
-      var opts = '';
-      if (curName && !matched) opts += '<option value="' + escape_(curName) + '" data-aid="" selected>' + escape_(curName) + ' — ročno</option>';
-      opts += '<option value="">Izberi artikel</option>';
-      arts.forEach(function (a) {
-        var lab = a.name;
-        opts += '<option value="' + escape_(a.name) + '" data-aid="' + escape_(String(a.id || '')) + '" data-sifra="' + escape_(String(a.sifra != null ? a.sifra : '')) + '" data-teza="' + escape_(String(a.teza != null ? a.teza : '')) + '" data-koda="' + escape_(a.koda || '') + '"' + (a.name === curName ? ' selected' : '') + '>' + escape_(lab) + '</option>';
-      });
-      sel.innerHTML = opts;
-    }
-    const osveziKg = () => osveziKgPrikaz(box);
-    const dodajVrstico = (naziv = '', kosov = '') => {
-      const row = document.createElement('div');
-      row.className = 'ur-post';
-      row.innerHTML = `<button type="button" class="ur-grip dnd-handle" tabindex="-1" title="Povleci za razvrščanje" aria-label="Razvrsti">${DND_ICON}</button><span class="ur-pid" data-pid aria-hidden="true"></span><select data-pn class="ur-pn" aria-label="Artikel"></select><input type="number" inputmode="numeric" min="0" step="1" aria-label="Količina (kosov)" data-pk placeholder="kos" value="${kosov}"><button type="button" class="ur-del" data-del tabindex="-1" title="Odstrani vrstico" aria-label="Odstrani vrstico">${IKO_ZAPRI}</button>`;
-      napolniPn(row.querySelector('[data-pn]'), naziv);
-      _osveziPid(row);
-      row.querySelector('[data-del]').addEventListener('click', () => { row.remove(); osveziKg(); });
-      row.querySelector('[data-pn]').addEventListener('change', () => { if (_dvojnikArtikla(row)) { var s = row.querySelector('[data-pn]'); if (s) s.value = ''; toast('Ta artikel je že na seznamu.'); } osveziKg(); _ocenaPostavke(row); _osveziPid(row); });
-      row.querySelector('[data-pk]').addEventListener('input', () => { _vnosRed(box, row); osveziKg(); _ocenaPostavke(row); });
-      row.querySelector('[data-pk]').addEventListener('keydown', _pkEnter);
-      pBox.appendChild(row);
-      _vnosRed(box, row);
-      _ocenaPostavke(row);
-      dndSort(pBox, '.ur-post', '.ur-grip', osveziKg);   // povleci za vrstni red
-      osveziKg();
-    };
-    // »Premade« seznam: ob izbiri stranke se postavke samodejno napolnijo z VSEMI
-    // artikli iz kataloga te stranke (brez količin) — uporabnik samo vpiše številke.
-    // Nov artikel, dodan stranki, se samodejno pojavi tu naslednjič. Prazne vrstice se ob shranjevanju preskočijo.
-    const napolniPremade = () => {
-      pBox.innerHTML = '';
-      const arts = box._arts || [];
-      if (!arts.length) { dodajVrstico(); return; }     // ni izbrane stranke / prazen katalog → ena prazna vrstica
-      // Če stranka ima zgodovino, pokaži SAMO najbolj uporabljene (že razvrščene po pogostosti);
-      // sicer (nova stranka brez zgodovine) pokaži cel katalog.
-      var izbor = box._imaUporabo ? arts.filter(function (a) { return a._u > 0; }) : arts;
-      if (!izbor.length) izbor = arts;
-      var vid = {};
-      izbor.forEach(function (a) {
-        if (!a.name) return;
-        var k = (a.sifra != null && !isNaN(a.sifra)) ? ('s' + a.sifra) : (a.id ? ('a' + a.id) : ('n' + a.name.trim().toLowerCase()));
-        if (vid[k]) return; vid[k] = true;             // brez dvojnikov v premade seznamu
-        dodajVrstico(a.name, '');
-      });
-      osveziKg();
-    };
-    napolniPremade();
-    box.querySelector('[data-dodaj]').addEventListener('click', () => dodajVrstico());
+    const vnos = postavkeVnos(box, true);
+    vnos.premade();
+    box.querySelector('[data-dodaj]').addEventListener('click', () => vnos.dodaj());
     box.querySelector('[data-preklici]').addEventListener('click', () => oknoKoncaj(() => novListZapri(box)));
     box.querySelector('[data-shrani]').addEventListener('click', () => shraniNovList(box));
     wireSeg(box);
     vnosVrata(box);
-    { const _os = box.querySelector('[data-org]'); if (_os) _os.addEventListener('change', async () => { await nalozArtSez(box); napolniPremade(); osveziKgPrikaz(box); }); }
-    nalTrak.remove(); obrazec.style.display = ''; box.style.minHeight = '';
+    box.style.minHeight = '';
     if (!manjGibanja() && obrazec.animate) obrazec.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 280, easing: 'ease' });   // obrazec namesto nalagalnega traku: brez preskoka
     oknoZapomni(box);
   }
@@ -6662,17 +6975,7 @@
   function _postavkeNovega(box) {
     const vrste = [...box.querySelectorAll('.ur-post')].map((r, i) => ({ r, i, v: parseInt(r.dataset.vnos, 10) || Infinity }));
     vrste.sort((a, b) => a.v - b.v || a.i - b.i);
-    return zdruziPodvojene(vrste.map(({ r }) => {
-      const sel = r.querySelector('[data-pn]');
-      const opt = sel && sel.selectedOptions && sel.selectedOptions[0];
-      return {
-        naziv: (sel ? sel.value : '').trim(),
-        artId: opt && opt.dataset.aid ? opt.dataset.aid : null,
-        sifra: opt && opt.dataset.sifra ? parseInt(opt.dataset.sifra, 10) : null,
-        koda: opt && opt.value ? (opt.getAttribute('data-koda') || '') : '',
-        kosov: parseInt(r.querySelector('[data-pk]').value, 10) || 0
-      };
-    }).filter(p => p.naziv && p.kosov > 0));   // premade prazne vrstice (brez količine) preskočimo
+    return beriPostavke(vrste.map(x => x.r));
   }
   // Pregled pred shranjevanjem je pravi spremni list na papirju (ista koda kot tisk), da se očitno loči od obrazca.
   // Nazaj vrne v obrazec (vse ostane), Ustvari shrani in zapre okno.
@@ -6688,7 +6991,7 @@
     var kos = d.postavke.reduce(function (s2, p) { return s2 + p.kosov; }, 0);
     pv.innerHTML = '<div class="nl-miza"><div class="nl-papir"></div></div>' +
       (d.opInterno ? '<div class="ur-f nl-interna"><span>Interna opomba</span><div class="nl-pv nl-pv-txt">' + escape_(d.opInterno) + '</div></div>' : '') +
-      '<div class="u-acts nl-akc"><div class="nl-sum"><b>' + sklonKosov(kos) + '</b> · ' + escape_(d.kgTxt || '—') + '</div><button type="button" class="ur-save" data-pv-ustvari>Ustvari<span class="nl-dolgo"> spremni list</span></button><button type="button" data-pv-nazaj>Nazaj</button><p class="u-sub ur-msg" data-msg></p></div>';
+      '<div class="u-acts nl-akc"><div class="nl-sum"><b>' + sklonKosov(kos) + '</b>' + (d.kgTxt ? ' · ' + escape_(d.kgTxt) : '') + '</div><button type="button" class="ur-save" data-pv-ustvari>Ustvari<span class="nl-dolgo"> spremni list</span></button><button type="button" data-pv-nazaj>Nazaj</button><p class="u-sub ur-msg" data-msg></p></div>';
     var list = { _note: { number: d.seq + '/' + d.leto, org_id: d.org_id, doc_date: d.doc_date, issued_name: d.izdal, weight_kg: d.kg, transport: d.prevoz, opomba_stranka: d.opStranka || null }, _items: d.postavke };
     pv.querySelector('.nl-papir').attachShadow({ mode: 'open' }).innerHTML = '<style>' + dokCss() + NL_PAPIR_CSS + '</style><div class="a4">' + dokGlavaHtml() + spremniTeloHtml(list) + '</div>';   // CSS dokumenta velja le za papir
     obr.hidden = true; box.appendChild(pv); oknoGlava();
@@ -6715,10 +7018,11 @@
     const opStranka = q('[data-opomba-stranka]') ? q('[data-opomba-stranka]').value.trim() : '';
     const opInterno = q('[data-opomba-interno]') ? q('[data-opomba-interno]').value.trim() : '';
     if (!org_id) { napakaObr(msg, 'Izberi stranko.', q('[data-org]')); return; }
-    if (!seq || !leto) { napakaObr(msg, 'Vpiši številko in leto.', q('[data-seq]')); return; }
+    if (!seq || !leto) { napakaObr(msg, 'Vpiši številko.', q('[data-seq]')); return; }
     if (!doc_date) { napakaObr(msg, 'Vpiši datum.', q('[data-datum]')); return; }
     if (box._glavaOk === false) { napakaObr(msg, 'Potrdi stranko, datum in številko.', q('.ur-dv')); return; }
-    const postavke = _postavkeNovega(box);
+    const { post: postavke, napaka } = _postavkeNovega(box);
+    if (napaka) { napakaObr(msg, 'Izberi artikel.', napaka.querySelector('[data-pn]')); return; }
     if (!postavke.length) { napakaObr(msg, 'Vpiši količino vsaj pri enem artiklu.', q('.ur-post [data-pk]')); return; }
     napakaObr(msg, '');
     if (!potrjeno) {   // najprej predogled lista, shrani šele Ustvari v predogledu
@@ -6730,17 +7034,7 @@
     if (gNaz) gNaz.disabled = true;   // med shranjevanjem ostane pregled (sicer bi se napaka izpisala v odstranjen pregled)
     msg.textContent = 'Ustvarjam …';
     try {
-      const { data: arts } = await sb.from('articles').select('id,name').eq('org_id', org_id);
-      const poImenu = {};
-      (arts || []).forEach(a => { poImenu[(a.name || '').trim().toLowerCase()] = a.id; });
-      // za izbrane LASTNE artikle brez članstva ustvari povezavo (veljaven article_id)
-      for (const p of postavke) {
-        if (!p.artId && p.sifra != null && !isNaN(p.sifra)) {
-          const ins = await sb.from('articles').insert({ org_id, name: p.naziv, cena_sifra: p.sifra }).select('id').maybeSingle();
-          if (ins && ins.data) { p.artId = ins.data.id; if (CLANI) CLANI.push({ id: ins.data.id, org_id: org_id, name: p.naziv, cena_sifra: p.sifra, sort_order: null }); }
-        }
-      }
-      const rows = postavke.map(p => ({ article_name: p.naziv, article_id: p.artId || poImenu[p.naziv.toLowerCase()] || null, pieces: p.kosov }));
+      const rows = await postavkeVrstice(org_id, postavke);
       // list in postavke v eni transakciji (65_shrani_list.sql)
       const { data: novId, error } = await sb.rpc('app_shrani_list', { p_id: null, p_postavke: rows, p_list: {
         org_id, doc_seq: seq, doc_year: leto, doc_date,
@@ -6749,9 +7043,9 @@
         issued_name: izdal, source: 'portal',
         opomba_stranka: opStranka || null,
         opomba_evidenca: opInterno || null,
-        legacy_id: 'portal-' + Date.now() + '-' + Math.random().toString(36).slice(2, 7)
+        legacy_id: box._legacy
       } });
-      if (error && (error.code === '23505' || /doc_seq_aktivni|duplicate key/i.test(error.message || ''))) {
+      if (error && !/legacy/i.test(error.message || '') && (error.code === '23505' || /doc_seq_aktivni|duplicate key/i.test(error.message || ''))) {
         // številko je medtem dobil drug list (tablica, drug zavihek) — predlagaj naslednjo prosto, potrdi jo uporabnik
         let prosta = seq + 1;
         try { const r = await sb.rpc('app_prosta_stevilka', { p_leto: leto }); if (r && typeof r.data === 'number') prosta = Math.max(prosta, r.data); } catch (e) {}
@@ -6767,6 +7061,7 @@
       const _zaTisk = { _note: { id: novId, number: seq + '/' + leto, org_id, doc_date, issued_name: izdal, weight_kg: _kgAuto, transport: beriPrevoz(box), opomba_stranka: opStranka || null },
         _items: postavke.map(p => ({ naziv: p.naziv, kosov: p.kosov })) };
       toast('Spremni list ' + seq + '/' + leto + ' ustvarjen', { besedilo: 'Natisni', ob: () => natisniList(_zaTisk) });
+      if (_okno && _okno.vsebina === box) _okno.odtis = null;   // shranjeno: okno se sme zapreti, tudi če se seznam še nalaga
       await naloziListe();
       const nid = nova && nova.id;
       ARH_PRIKAZI_ID = nid ? String(nid) : null;   // seznam na strani z novim listom (lastnik, 2026-11-19: »vedno scrolla do tja, kjer je bil ustvarjen«)
@@ -6786,38 +7081,22 @@
         pokaziList(nid);
       }
     } catch (e) {
-      napakaObr(msg, /duplicate|unique/i.test(e.message || '') ? 'Številka ' + seq + '/' + leto + ' je že uporabljena za drug spremni list.' : napakaBesedilo(e));
+      const zasedena = e && (e.code === '23505' || /duplicate|unique/i.test(e.message || ''));
+      napakaObr(msg, zasedena ? stevilkaZasedena(seq, leto) : napakaBesedilo(e), zasedena ? q('[data-seq]') : null);
       if (gUst) { gUst.disabled = false; gUst.classList.remove('nalaga'); }   // v pregledu: poskusi znova ali Nazaj
       if (gNaz) gNaz.disabled = false;
     }
   }
 
-  async function osveziArtikleDatalist(box) {
-    const os = box.querySelector('[data-org]');
-    const org_id = os ? os.value : '';
-    let dl = document.getElementById('artikliDatalist');
-    if (!dl) { dl = document.createElement('datalist'); dl.id = 'artikliDatalist'; document.body.appendChild(dl); }
-    dl.innerHTML = '';
-    if (!org_id) return;
-    try {
-      const { data } = await sb.from('articles').select('name').eq('org_id', org_id).order('sort_order');
-      dl.innerHTML = (data || []).map(a => `<option value="${escape_(a.name)}"></option>`).join('');
-    } catch (e) {}
-  }
 
   /* ══════════ FAKTURE (osnova za račun) ══════════ */
   let FAK_ZADNJI = null;
   function fakDatumOK(od, doo) { return od && doo && od <= doo; }
   function risiFakture() {
-    const sel = $('fakOrg');
-    if (sel && sel.options.length <= 1) {
-      sel.innerHTML = '<option value="">Vse stranke</option>' + ORGSEZNAM.map(o => `<option value="${o.id}">${escape_(o.name)}</option>`).join('');
-    }
-    const od = $('fakOd'), doo = $('fakDo');
-    if (od && !od.value) {
-      const d = _fakDefault();
-      od.value = d.od; doo.value = d.doo;
-    }
+    strankeFilter('fakOrg');
+    const od = $('fakOd'), doo = $('fakDo'), pr = _fakDefault(), stari = risiFakture._privzeto;
+    if (!od.value || (stari && od.value === stari.od && doo.value === stari.doo)) { od.value = pr.od; doo.value = pr.doo; }   // nespremenjeno obdobje gre z dnevom naprej
+    risiFakture._privzeto = pr;
     if (!risiFakture._wired) {
       $('fakBtn').addEventListener('click', () => { nalozifakture(); _fakObdToggle(); });
       var _fox = $('fakObdX'); if (_fox) _fox.addEventListener('click', function () { var d = _fakDefault(); if ($('fakOd')) $('fakOd').value = d.od; if ($('fakDo')) $('fakDo').value = d.doo; nalozifakture(); _fakObdToggle(); });
@@ -6832,7 +7111,7 @@
         clearTimeout(_fakT);
         _fakT = setTimeout(function () {
           var o = $('fakOd'), d = $('fakDo');
-          if (o && d && fakDatumOK(o.value, d.value)) nalozifakture();
+          if (o && d && /^20\d\d/.test(o.value) && /^20\d\d/.test(d.value)) nalozifakture();   // med tipkanjem letnice so vmesne vrednosti (0002 …)
         }, 250);
       }
       if ($('fakOd')) $('fakOd').addEventListener('change', _fakOsveziKmalu);
@@ -6861,6 +7140,9 @@
   }
   // Zberi in izračunaj skupine po strankah za obdobje (orgIds: null/[] = vse, sicer seznam ID-jev).
   async function fakZberi(od, doo, orgIds) {
+    // vedno sveže: cene se v živo ne osvežujejo, portal pa je lahko odprt več dni
+    const cene = nalozicenik(true).then(c => { if (!c || !c.ok) throw (c && c.error) || new Error('Cenika ni bilo mogoče naložiti.'); return naloziArtMap(orgIds && orgIds.length === 1 ? orgIds[0] : null); });
+    cene.catch(() => {});   // napako prebere await spodaj
     // Naloži VSE spremne liste v obdobju (stranično), brez trde meje — da noben list/stranka ne izpade iz obračuna.
     const r = await deli('fak|' + od + '|' + doo + '|' + (orgIds && orgIds.length ? orgIds.slice().sort().join(',') : ''), () => vseVrstice(function (a, b) {
       let q = sb.from('delivery_notes')
@@ -6874,41 +7156,35 @@
     }));
     if (r.error) return { error: r.error };
     const notes = r.data || [];
+    if (notes.some(n => n.org_id && !ORGVSE[n.org_id])) await naloziOrge();
+    // cene: postavka → artikel stranke → šifra cenika (najprej po povezavi, sicer po imenu); brez cenika ni osnove za račun
+    let artmap;
+    try { artmap = await cene; } catch (e) { return { error: e }; }
     const poOrg = {};
     notes.forEach(n => {
       const oid = n.org_id || '—';
-      if (!poOrg[oid]) poOrg[oid] = { org_id: oid, listov: 0, kg: 0, kosov: 0, redni: 0, izredni: 0, artikli: {}, artAid: {} };
-      const g = poOrg[oid];
+      const g = poOrg[oid] || (poOrg[oid] = { org_id: oid, listov: 0, kg: 0, kosov: 0, kosovPostavke: 0, redni: 0, izredni: 0, artikli: {} });
       g.listov++;
-      if (n.potrjeno !== true && (n.total_pieces || 0) > 0) g.nepotrjenih = (g.nepotrjenih || 0) + 1;   // opozorilo na kartici
+      if (jeZaPotrditev(n)) g.nepotrjenih = (g.nepotrjenih || 0) + 1;   // opozorilo na kartici
       if (n.transport === 'izredni') g.izredni++; else g.redni++;
       g.kg += parseFloat(n.weight_kg) || 0;
       g.kosov += n.total_pieces || 0;
       (n.delivery_note_items || []).forEach(it => {
-        const ime = (it.article_name || '—').trim() || '—';
-        g.kosovPostavke = (g.kosovPostavke || 0) + (it.pieces || 0);
-        g.artikli[ime] = (g.artikli[ime] || 0) + (it.pieces || 0);
-        if (it.article_id && !g.artAid[ime]) g.artAid[ime] = it.article_id;
+        const ime = (it.article_name || '—').trim() || '—', poImenu = oid + '|' + ime.toLowerCase();
+        const z = it.article_id ? artmap.__byId[it.article_id] : null;
+        const sifra = z && z.sifra != null ? z.sifra : artmap[poImenu], kljuc = ime + '|' + (sifra != null ? sifra : '');   // istoimenska artikla z različno ceno sta dve vrstici
+        const a = g.artikli[kljuc] || (g.artikli[kljuc] = { nm: ime, q: 0, sifra: sifra, tz: z && z.teza != null ? z.teza : artmap.__teza[poImenu] });
+        a.q += it.pieces || 0;
+        g.kosovPostavke += it.pieces || 0;
       });
     });
     const skupine = Object.values(poOrg).sort((a, b) => (ORGIME[a.org_id] || '').localeCompare(ORGIME[b.org_id] || '', 'sl', { sensitivity: 'base' }));
-    // ── cene: poveži postavke s cenikom (prek povezave artikel → cenik) ──
-    // vedno sveže: cene se v živo ne osvežujejo, portal pa je lahko odprt več dni
-    await nalozicenik(true);
-    const artmap = await naloziArtMap(orgIds && orgIds.length === 1 ? orgIds[0] : null);
     const cenikOn = !!(CENIK && CENIK.length);
     skupine.forEach(g => {
-      g.postavke = Object.entries(g.artikli).map(([nm, q]) => {
-        const key = g.org_id + '|' + nm.trim().toLowerCase();
-        const aid = g.artAid ? g.artAid[nm] : null;
-        const byId = (aid && artmap.__byId) ? artmap.__byId[aid] : null;
-        // primarno prek article_id (zanesljivo), sicer po imenu
-        const s = (byId && byId.sifra != null) ? byId.sifra : artmap[key];
-        const cena = cenaZaArtikel(s);
-        const tzKos = (byId && byId.teza != null) ? byId.teza : (artmap.__teza ? artmap.__teza[key] : null);
-        const teza = (tzKos != null && !isNaN(tzKos)) ? Math.round(tzKos * q * 1000) / 1000 : null;
-        return { nm, q, cena, teza, znesek: cena != null ? Math.round(Math.round(cena * 100) * q) / 100 : null };
-      }).sort((a, b) => a.nm.localeCompare(b.nm, 'sl', { sensitivity: 'base' }));
+      g.postavke = Object.values(g.artikli).map(a => {
+        const cena = cenaZaArtikel(a.sifra);
+        return { nm: a.nm, q: a.q, cena, teza: a.tz != null && !isNaN(a.tz) ? Math.round(a.tz * a.q * 1000) / 1000 : null, znesek: cena != null ? Math.round(Math.round(cena * 100) * a.q) / 100 : null };
+      }).sort((a, b) => a.nm.localeCompare(b.nm, 'sl', { sensitivity: 'base' }) || (a.cena || 0) - (b.cena || 0));
       g.cenikOn = cenikOn;
       // računamo v celih centih: lebdeča vejica je pol centa kdaj zaokrožila navzdol (5,75 € → DDV 1,26 namesto 1,27 €)
       const netoC = g.postavke.reduce((sm, p) => sm + Math.round((p.znesek || 0) * 100), 0), ddvC = Math.round(netoC * Math.round(DDV_STOPNJA * 100) / 100);
@@ -6916,10 +7192,8 @@
       g.ddv = ddvC / 100;
       g.bruto = (netoC + ddvC) / 100;
       g.brezCene = g.postavke.filter(p => !p.cena && p.q > 0).length;   // tudi cena 0 €: artikel je dan, a se ne zaračuna
-      // »Skupaj kosov« bere delivery_notes.total_pieces, postavke pa so seštevek
-      // delivery_note_items.pieces. Če se razideta, je račun notranje neskladen
-      // (star ali nepopoln zapis). Doslej se to nikjer ni videlo — zdaj povemo.
-      g.kosovPostavke = g.kosovPostavke || 0;
+      // »Skupaj kosov« bere delivery_notes.total_pieces, postavke pa so seštevek delivery_note_items.pieces:
+      // če se razideta (star ali nepopoln zapis), je račun notranje neskladen in to povemo
       g.neskladje = (g.kosov || 0) - g.kosovPostavke;
     });
     return { skupine: skupine };
@@ -6941,16 +7215,16 @@
     clearTimeout(_zatemni);
     if (nalog !== _fakNalog) return;   // obdobje je medtem spremenjeno: počasnejši stari odgovor ne sme prepisati novega
     list.style.opacity = '';
-    if (res.error) { list.innerHTML = '<div class="empty"><h3>Nalaganje ni uspelo</h3><p class="u-sub">' + escape_(napakaBesedilo(res.error)) + '</p></div>'; list._html = ''; return; }
+    if (res.error) { list.innerHTML = '<div class="empty"><h3>Nalaganje ni uspelo</h3><p class="u-sub">' + escape_(napakaKratko(res.error)) + '</p></div>'; list._html = ''; return; }
     const skupine = res.skupine;
-    list.style.opacity = '';
     FAK_ZADNJI = { od, doo, skupine };
     if (!skupine.length) { list.innerHTML = '<div class="empty"><h3>V tem obdobju ni spremnih listov</h3></div>'; list._html = ''; return; }
-    const html = fakSkupajHtml(skupine) + '<div class="fak-grid">' + skupine.map((g, gi) => fakKartica(g, gi)).join('') + '</div>';
+    const den = !!(skupine[0] && skupine[0].cenikOn);
+    const html = fakSkupajHtml(skupine) + '<div class="str-stolpci fak-stolpci' + (den ? '' : ' brez-cen') + '"><span>' + sklonStrank(skupine.length) + '</span><span>Listi</span>' + (den ? '<span>Kosi</span>' : '') + '<span>Teža</span><span>' + (den ? 'Znesek z DDV' : 'Kosi') + '</span></div><div class="fak-grid' + (den ? '' : ' brez-cen') + '">' + skupine.map((g, gi) => fakKartica(g, gi, skupine.length < 2)).join('') + '</div>';
     if (list._html === html && list.querySelector('.fak-grid')) { oknoPoIzrisu(); return; }
     list.innerHTML = html; list._html = html;
     list.dataset.loaded = '1';
-    list.querySelectorAll('[data-fakprint]').forEach(b => b.addEventListener('click', e => { e.stopPropagation(); natisniFakturo(parseInt(b.dataset.fakprint, 10)); }));
+    list.querySelectorAll('[data-fakprint]').forEach(b => b.addEventListener('click', e => { e.stopPropagation(); natisniFakturo(b, b.dataset.fakprint, od, doo); }));
     // Klik kjerkoli na kartici (ne le na napisu): prej je poslušala samo notranja vrstica z besedilom,
     // zato robovi in prazen prostor kartice niso odprli okna.
     list.querySelectorAll('.fak-card').forEach(c => {
@@ -6975,8 +7249,8 @@
     var d = document.createElement('div');
     var h = k && k.querySelector('.fak-card-info h3'), p = k && k.querySelector('.fak-card-info .u-sub');
     // znesek je v nogi okna, nepotrjeni listi so opozorilo na vrhu vsebine
-    var deli = (FAK_ZADNJI ? [datum(FAK_ZADNJI.od) + ' – ' + datum(FAK_ZADNJI.doo)] : [])
-      .concat(p ? [].map.call(p.querySelectorAll('span:not(.fak-nepotr)'), function (x) { return x.textContent; }) : []).map(escape_);
+    var deli = (FAK_ZADNJI ? [obdobje(FAK_ZADNJI.od, FAK_ZADNJI.doo)] : [])
+      .concat(p ? [].map.call(p.querySelectorAll('span'), function (x) { return x.textContent; }) : []).map(escape_);
     d.innerHTML = '<h3 class="sec-h">' + escape_(h ? h.textContent : '') + '</h3><div class="okno-glava-sub">' + deli.join(' · ') + '</div>';   // naše oznake (escape_ že uporabljen)
     return d;
   }
@@ -6989,7 +7263,6 @@
       osvezi: function (k) { return k.querySelector('.fak-body'); }
     });
   }
-  function fakKg(kg) { return kg ? tezaFmt(kg) : '—'; }
   function fakBrezCene(g) { return 'Znesek ne vsebuje artiklov brez cene: ' + stevilo(g.brezCene); }
   function fakNeskladje(g) { return 'Seštevek postavk je ' + stevilo(g.kosovPostavke) + ' kosov, spremni listi navajajo ' + stevilo(g.kosov); }
   // Enaka opozorila na kartici, pri tisku, v PDF-ju in Excelu. Opozorilo le na eni poti pomeni, da nekdo izvozi napačno vsoto, ne da bi vedel.
@@ -7000,35 +7273,37 @@
     if (g.nepotrjenih) o.push(nepotrjeniBesedilo(g.nepotrjenih));
     return o;
   }
-  function fakKartica(g, gi) {
+  function fakKartica(g, gi, sama) {   // sama = edina stranka v seznamu (brez skupnega zneska nad njim)
     const ime = ORGIME[g.org_id] || 'Brez stranke';
-    const post = g.postavke || Object.entries(g.artikli).map(([nm, q]) => ({ nm, q, cena: null, znesek: null }));
+    const post = g.postavke;
     const money = !!g.cenikOn;
     const rows = post.length ? post.map(p =>
       `<div class="fak-line"><span class="fak-l-nm">${escape_(p.nm)}</span>` +
       (money ? `<span class="fak-l-c">${p.cena != null ? cenaFmt(p.cena) : '—'}</span>` : '') +
       `<b class="fak-l-q">${stevilo(p.q)}</b>` +
-      `<span class="fak-l-t">${p.teza != null ? tezaFmt(p.teza) : '—'}</span>` +
+      `<span class="fak-l-t">${p.teza ? cenaFmt(p.teza).replace('€', 'kg') : ''}</span>` +
       (money ? `<b class="fak-l-z">${p.znesek != null ? cenaFmt(p.znesek) : '—'}</b>` : '') +
       `</div>`).join('') : '<div class="fak-line fak-line-empty"><span class="u-sub">Brez postavk</span></div>';
     const head = money
       ? `<div class="fak-head fak-head-m"><span>Artikel</span><span>Cena</span><span>Kol.</span><span>Teža</span><span>Znesek</span></div>`
       : `<div class="fak-head fak-head-nm"><span>Artikel</span><span>Količina</span><span>Teža</span></div>`;
     const denar = money ? `<div class="fak-tot">
-            <div class="fak-tot-r"><span>Neto</span><b>${cenaFmt(g.neto)}</b></div>
+            <div class="fak-tot-r"><span>Brez DDV</span><b>${cenaFmt(g.neto)}</b></div>
             <div class="fak-tot-r"><span>DDV (22 %)</span><b>${cenaFmt(g.ddv)}</b></div>
-            <div class="fak-tot-r fak-tot-bruto"><span>Za plačilo</span><b>${cenaFmt(g.bruto)}</b></div>
+            <div class="fak-tot-r fak-tot-bruto"><span>Z DDV</span><b>${cenaFmt(g.bruto)}</b></div>
           </div>` : '';
     const opozorila = fakNepotrjeniHtml(g.nepotrjenih, g.org_id) + (g.neskladje ? `<p class="fak-warn">${fakNeskladje(g)}</p>` : '') + (money && g.brezCene ? `<p class="fak-warn">${fakBrezCene(g)}</p>` : '');
     // Pod imenom: ena siva vrstica (listi · kosi · teža) in ENO glavno število z oznako — znesek z DDV
     // (brez cenika: kosi). Prej sta bili teža in znesek enako veliki drug ob drugem in brez oznake, »—« za manjkajočo težo.
-    const meta = [sklonListov(g.listov).replace(/ spremn\S+/, '')].concat(money ? [sklonKosov(g.kosov)] : []).concat(g.kg ? [tezaFmt(g.kg)] : [])
-      .concat(g.izredni ? [stevilo(g.izredni) + '× izredni prevoz'] : []).map(t => '<span>' + t + '</span>').join('') +
-      (g.nepotrjenih ? '<span class="fak-nepotr">' + stevilo(g.nepotrjenih) + ' ' + (n => n === 1 ? 'nepotrjen' : n === 2 ? 'nepotrjena' : n === 3 || n === 4 ? 'nepotrjeni' : 'nepotrjenih')(g.nepotrjenih % 100) + '</span>' : '');   // ločila » · « nariše CSS (na začetku vrstice skrita)
-    const glavno = money ? `<b>${cenaFmt(g.bruto)}</b> <span>z DDV</span>` : `<b>${sklonKosov(g.kosov)}</b>`;
-    return `<div class="fak-card" data-org="${escape_(String(g.org_id || ''))}" style="${naslovnica(null, g.org_id)}" role="button" tabindex="0" aria-label="${escape_(ime)} — osnova za račun">
+    const enota = t => t.replace(/ (.+)$/, '<i class="fak-enota"> $1</i>');   // v stolpcih enoto pove glava
+    const meta = [['l', enota(sklonListov(g.listov).replace(/ spremn\S+/, ''))]].concat(money ? [['k', enota(sklonKosov(g.kosov))]] : []).concat(g.kg ? [['t', tezaFmt(g.kg)]] : [])
+      .concat(g.izredni ? [['p', sklonPrevoz(g.izredni, 'izredni').replace(/ prevoz\S*$/, '<i class="fak-prev">$&</i>')]] : []).map(t => '<span class="fm-' + t[0] + '">' + t[1] + '</span>').join('');   // ločila » · « nariše CSS (na začetku vrstice skrita)
+    const nepotr = g.nepotrjenih ? stevilo(g.nepotrjenih) + ' ' + (n => n === 1 ? 'nepotrjen' : n === 2 ? 'nepotrjena' : n === 3 || n === 4 ? 'nepotrjeni' : 'nepotrjenih')(g.nepotrjenih % 100) : '';
+    const posebej = (nepotr ? `<span class="fak-nepotr">${nepotr}</span>` : '') + (g.izredni ? `<span>${sklonPrevoz(g.izredni, 'izredni')}</span>` : '');
+    const glavno = (money ? `<b>${cenaFmt(g.bruto)}</b>` : `<b>${enota(sklonKosov(g.kosov))}</b>`) + (nepotr ? ` <span class="fak-nepotr">${nepotr}</span>` : money && sama ? ' <span>z DDV</span>' : '');
+    return `<div class="fak-card" data-org="${escape_(String(g.org_id || ''))}" style="${naslovnica(null, g.org_id)}" role="button" tabindex="0" aria-label="${escape_(ime)}, osnova za račun">
       <div class="fak-card-h" data-faktoggle="${gi}">
-        <div class="fak-card-info"><h3>${escape_(ime)}</h3><p class="u-sub fak-meta">${meta}</p><p class="fak-noga">${glavno}</p></div>
+        <div class="fak-card-info"><h3>${escape_(ime)}</h3><p class="u-sub fak-meta">${meta}</p><p class="fak-op">${posebej}</p><p class="fak-noga">${glavno}</p></div>
         <span class="fak-chev" aria-hidden="true">›</span>
       </div>
       <div class="fak-body" id="fakbody${gi}">
@@ -7036,23 +7311,23 @@
           ${opozorila ? '<div class="fak-opoz">' + opozorila + '</div>' : ''}
           ${head}
           <div class="fak-lines${money ? ' fak-lines-m' : ' fak-lines-nm'}">${rows}</div>
-          <div class="fak-body-acts">${denar}<button type="button" class="btn-mini fak-print" data-fakprint="${gi}" title="Natisni osnovo za račun">${IKO_TISK}Osnova za račun</button></div>
+          <div class="fak-body-acts">${denar}<button type="button" class="btn-mini fak-print" data-fakprint="${escape_(String(g.org_id || ''))}" title="Natisni osnovo za račun">${IKO_TISK}Osnova za račun</button></div>
         </div>
       </div>
     </div>`;
   }
   // Osnova za račun: vsaka stranka na svojem listu A4 (glava z logotipom enkrat, na vrhu lista).
   function fakSekcijaHtml(g, od, doo) {
-    const org = ORGSEZNAM.find(o => o.id === g.org_id) || {};
+    const org = ORGVSE[g.org_id] || {};
     const naziv = org.legal_name || org.name || ORGIME[g.org_id] || '—';
     const money = !!g.cenikOn;
-    const post = g.postavke || Object.entries(g.artikli).map(([nm, q]) => ({ nm, q, cena: null, znesek: null }));
+    const post = g.postavke;
     const kolonc = money ? 4 : 2;
     const rows = post.length ? post.map(p => money
       ? `<tr><td class="an">${escape_(p.nm)}</td><td class="r">${p.cena != null ? cenaFmt(p.cena) : '—'}</td><td class="r b">${stevilo(p.q)}</td><td class="r b">${p.znesek != null ? cenaFmt(p.znesek) : '—'}</td></tr>`
       : `<tr><td class="an">${escape_(p.nm)}</td><td class="r b">${stevilo(p.q)}</td></tr>`).join('') : `<tr><td class="an" colspan="${kolonc}" style="color:var(--mid)">Ni postavk</td></tr>`;
-    const tot = `<div><span>Skupaj kosov</span><b>${stevilo(g.kosov)}</b></div><div><span>Skupaj teža perila</span><b>${fakKg(g.kg)}</b></div>` +
-      (money ? `<div><span>Neto skupaj</span><b>${cenaFmt(g.neto)}</b></div><div><span>DDV (22 %)</span><b>${cenaFmt(g.ddv)}</b></div><div class="bruto"><span>Za plačilo (z DDV)</span><b>${cenaFmt(g.bruto)}</b></div>` : '');
+    const tot = `<div><span>Skupaj kosov</span><b>${stevilo(g.kosov)}</b></div>${g.kg ? '<div><span>Skupaj teža perila</span><b>' + tezaFmt(g.kg) + '</b></div>' : ''}` +
+      (money ? `<div><span>Skupaj brez DDV</span><b>${cenaFmt(g.neto)}</b></div><div><span>DDV (22 %)</span><b>${cenaFmt(g.ddv)}</b></div><div class="bruto"><span>Skupaj z DDV</span><b>${cenaFmt(g.bruto)}</b></div>` : '');
     return `<section>
       <div class="sc-box sc-num"><span>Osnova za račun</span><span class="sc-obd">${datum(od)} – ${datum(doo)}</span></div>
       ${dokNarocnik(naziv, [org.address, org.vat_id ? 'ID za DDV: ' + org.vat_id : ''], sklonListov(g.listov) + ' · ' + fakPrevozi(g))}
@@ -7066,13 +7341,20 @@
   function fakDokumentHtml(skupine, od, doo, naslovDok) {
     return dokHtml(naslovDok || 'Osnova za račun', skupine.map(g => fakSekcijaHtml(g, od, doo)));
   }
-  function natisniFakturo(gi) {
-    if (!FAK_ZADNJI || !FAK_ZADNJI.skupine[gi]) return;
-    const g = FAK_ZADNJI.skupine[gi];
+  // Osnova za račun gre iz baze: kartica je lahko odprta že ves dan, list ali cena pa sta medtem popravljena
+  async function natisniFakturo(gumb, org, od, doo) {
+    if (gumb.disabled) return;
+    gumb.disabled = true; gumb.classList.add('nalaga');
+    let r; try { r = await fakZberi(od, doo, /^—?$/.test(org) ? null : [org]); } catch (e) { r = { error: e }; }
+    gumb.disabled = false; gumb.classList.remove('nalaga');
+    if (r.error) { toast(napakaBesedilo(r.error)); return; }
+    if (_secZdaj === 'fakture' && FAK_ZADNJI && FAK_ZADNJI.od === od && FAK_ZADNJI.doo === doo) nalozifakture(true);   // kartica kaže isto kot dokument
+    const g = r.skupine.find(x => String(x.org_id || '') === org);
+    if (!g) { toast('V tem obdobju ni spremnih listov'); return; }
     predogledDokument({
       naslov: 'Osnova za račun · ' + (ORGIME[g.org_id] || ''),
-      docHtml: fakDokumentHtml([g], FAK_ZADNJI.od, FAK_ZADNJI.doo, 'Osnova za račun'),
-      pdf: function () { return fakPdfDownload([g], FAK_ZADNJI.od, FAK_ZADNJI.doo); }
+      docHtml: fakDokumentHtml([g], od, doo, 'Osnova za račun'),
+      pdf: function () { return fakPdfDownload([g], od, doo); }
     });
   }
 
@@ -7172,7 +7454,7 @@
     skupine.forEach(function (g) {
       var money = !!g.cenikOn, post = g.postavke || [];
       doc.addPage(); y = dpdfGlava(doc);
-      var org = ORGSEZNAM.find(function (o) { return o.id === g.org_id; }) || {};
+      var org = ORGVSE[g.org_id] || {};
       var naziv = org.legal_name || org.name || ORGIME[g.org_id] || '—';
       y = dpdfNaslovOkvir(doc, y, 'Osnova za račun', datum(od) + ' – ' + datum(doo));
       var vr = [org.address, org.vat_id ? 'ID za DDV: ' + org.vat_id : ''].filter(Boolean).map(function (t) { return { t: t, razmik: 3 * PT }; });
@@ -7181,8 +7463,8 @@
       var cZ = R - 8 * PT, cK = cZ - 92, cC = cK - 92;
       var st = money ? [{ t: 'Naziv artikla', x: M + 8 * PT }, { t: 'Cena/kos', x: cC, align: 'right' }, { t: 'Količina', x: cK, align: 'right' }, { t: 'Znesek', x: cZ, align: 'right' }]
         : [{ t: 'Naziv artikla', x: M + 8 * PT }, { t: 'Količina (kos)', x: cZ, align: 'right' }];
-      var sk = [{ l: 'Skupaj kosov', v: stevilo(g.kosov) }, { l: 'Skupaj teža perila', v: fakKg(g.kg) }];
-      if (money) sk.push({ l: 'Neto skupaj', v: cenaFmt(g.neto) }, { l: 'DDV (22 %)', v: cenaFmt(g.ddv) }, { l: 'Za plačilo (z DDV)', v: cenaFmt(g.bruto), bruto: true });
+      var sk = [{ l: 'Skupaj kosov', v: stevilo(g.kosov) }].concat(g.kg ? [{ l: 'Skupaj teža perila', v: tezaFmt(g.kg) }] : []);
+      if (money) sk.push({ l: 'Skupaj brez DDV', v: cenaFmt(g.neto) }, { l: 'DDV (22 %)', v: cenaFmt(g.ddv) }, { l: 'Skupaj z DDV', v: cenaFmt(g.bruto), bruto: true });
       var vrs = post.length ? post.map(function (p) {
         var cel = [{ t: p.nm, x: M + 8 * PT, w: 600 }];
         if (money) cel.push({ t: p.cena != null ? cenaFmt(p.cena) : '—', x: cC, align: 'right' }, { t: stevilo(p.q), x: cK, align: 'right', w: 700 }, { t: p.znesek != null ? cenaFmt(p.znesek) : '—', x: cZ, align: 'right', w: 700 });
@@ -7208,7 +7490,7 @@
   }
   function spremniPdfStran(doc, box) {
     var n = box._note || {}, items = box._items || [];
-    var org = ORGSEZNAM.find(function (o) { return o.id === n.org_id; }) || {};
+    var org = ORGVSE[n.org_id] || {};
     window.SpremniPdf.stran(doc, {
       stevilka: n.number || '',
       naziv: org.legal_name || org.name || ORGIME[n.org_id] || '—',
@@ -7278,7 +7560,7 @@
     return Promise.race([vse, new Promise(function (r) { setTimeout(r, 4000); })]).catch(function () {});
   }
   function tiskGlavno() {
-    if (!_tisk) { toast('Tiskanje ni uspelo — zapri predogled in poskusi znova.'); return; }
+    if (!_tisk) { toast('Tiskanje ni uspelo. Zapri predogled in poskusi znova.'); return; }
     var tiskaj = function () { try { window.print(); } catch (e) { toast('Tiskanje ni uspelo.'); } };
     var p = tiskPisave();
     if (!p) { tiskaj(); return; }   // pisave so že naložene: dialog takoj (prej 2–3 s čakanja)
@@ -7354,7 +7636,7 @@
         .then(function () { back.querySelectorAll('[data-print],[data-pdf]').forEach(function (b) { b.disabled = false; b.classList.remove('nalaga'); }); });
     }
     function deliPdf() {
-      if (!pdfDat) { toast(pdfNapaka ? 'PDF ni uspel: ' + (pdfNapaka.message || pdfNapaka) : 'PDF se še pripravlja …'); return; }
+      if (!pdfDat) { if (pdfNapaka) console.warn('[pdf]', pdfNapaka); toast(pdfNapaka ? 'PDF ni uspel. Poskusi znova.' : 'PDF se še pripravlja …'); return; }
       if (navigator.canShare && !navigator.canShare({ files: [pdfDat] })) { toast('Ta naprava ne zna deliti PDF-ja.'); return; }
       navigator.share({ files: [pdfDat], title: opt.naslov || 'SmartClean' }).catch(function (e) {
         if (e && e.name !== 'AbortError') toast('Meni Deli se ni odprl: ' + (e.message || e.name));
@@ -7371,7 +7653,7 @@
       if (iosDeli) { deliPdf(); return; }
       // Aplikacija na tablici: domači tisk Androida (WebView window.print() ne pozna).
       var P = tiskNativni();
-      if (!P && jeIosSam()) { toast('Na začetnem zaslonu iPhona tega dokumenta ni mogoče natisniti — odpri portal v Safariju.'); return; }
+      if (!P && jeIosSam()) { toast('Na začetnem zaslonu iPhona tega dokumenta ni mogoče natisniti. Odpri portal v Safariju.'); return; }
       if (P) { P.print({ html: opt.docHtml || '', jobName: opt.naslov || 'SmartClean' }).catch(function () { toast('Tiskanje ni uspelo.'); }); return; }
       // Telefon / tablica v brskalniku: tisk glavnega okna (iz iframe-a ne deluje).
       if (jeMobilnaNaprava()) { tiskGlavno(); return; }
@@ -7385,7 +7667,7 @@
       if (!opt.pdf) return;
       if (iosDeli) { deliPdf(); return; }
       var t = this.innerHTML; this.disabled = true; this.textContent = 'Pripravljam …';
-      try { await opt.pdf(); } catch (e) { toast('PDF ni uspel: ' + (e && e.message ? e.message : e)); }
+      try { await opt.pdf(); } catch (e) { console.warn('[pdf]', e); toast('PDF ni uspel. Poskusi znova.'); }
       this.disabled = false; this.innerHTML = t;
     });
     var xb = back.querySelector('[data-xlsx]');
@@ -7411,7 +7693,7 @@
       }
       povR += r + '</tr>';
     });
-    let povHead = '<tr><th>Stranka</th><th class="n">Spr. listov</th><th class="n">Kosov</th><th class="n">Teža (kg)</th>' + (anyMoney ? '<th class="n">Neto</th><th class="n">DDV</th><th class="n">Za plačilo z DDV</th>' : '') + '</tr>';
+    let povHead = '<tr><th>Stranka</th><th class="n">Spr. listov</th><th class="n">Kosov</th><th class="n">Teža (kg)</th>' + (anyMoney ? '<th class="n">Brez DDV</th><th class="n">DDV</th><th class="n">Z DDV</th>' : '') + '</tr>';
     let povSk = '<tr class="sk"><td>Skupaj</td><td class="n">' + stevilo(sL) + '</td><td class="n">' + stevilo(sK) + '</td><td class="n">' + nd(kgSt(sKg)) + '</td>' + (anyMoney ? '<td class="n">' + nd(cenaFmt(sN)) + '</td><td class="n">' + nd(cenaFmt(sD)) + '</td><td class="n">' + nd(cenaFmt(sB)) + '</td>' : '') + '</tr>';
     let listi = '<div class="sheet"><div class="tab">Povzetek</div><table>' + povHead + povR + povSk + '</table></div>';
     skupine.forEach(g => {
@@ -7425,9 +7707,9 @@
       let tot = money
         ? '<tr class="sk"><td>Skupaj kosov</td><td class="n"></td><td class="n">' + stevilo(g.kosov) + '</td><td class="n"></td></tr>' +
           '<tr class="sk"><td>Teža perila (kg)</td><td class="n"></td><td class="n">' + nd(kgSt(g.kg)) + '</td><td class="n"></td></tr>' +
-          '<tr class="sk"><td>Neto skupaj</td><td class="n"></td><td class="n"></td><td class="n">' + nd(cenaFmt(g.neto)) + '</td></tr>' +
+          '<tr class="sk"><td>Skupaj brez DDV</td><td class="n"></td><td class="n"></td><td class="n">' + nd(cenaFmt(g.neto)) + '</td></tr>' +
           '<tr class="sk"><td>DDV (22 %)</td><td class="n"></td><td class="n"></td><td class="n">' + nd(cenaFmt(g.ddv)) + '</td></tr>' +
-          '<tr class="sk bruto"><td>Za plačilo (z DDV)</td><td class="n"></td><td class="n"></td><td class="n">' + nd(cenaFmt(g.bruto)) + '</td></tr>'
+          '<tr class="sk bruto"><td>Skupaj z DDV</td><td class="n"></td><td class="n"></td><td class="n">' + nd(cenaFmt(g.bruto)) + '</td></tr>'
         : '<tr class="sk"><td>Skupaj kosov</td><td class="n">' + stevilo(g.kosov) + '</td></tr><tr class="sk"><td>Teža perila (kg)</td><td class="n">' + nd(kgSt(g.kg)) + '</td></tr>';
       // Predogled mora pokazati ISTA opozorila kot shranjena datoteka — sicer
       // uporabnik pregleda predogled, ne vidi težave, in vseeno izvozi prenizko vsoto.
@@ -7465,9 +7747,9 @@
     const anyMoney = skupine.some(g => g.cenikOn);
     const sheets = [];
     // 1) Povzetek — vse stranke skupaj
-    let pov = [[{ v: 'Fakture — povzetek', s: 2 }], ['Obdobje:', obd], []];
+    let pov = [[{ v: 'Fakture · povzetek', s: 2 }], ['Obdobje:', obd], []];
     pov.push(anyMoney
-      ? [B('Stranka'), B('Spr. listov'), B('Kosov'), B('Teža (kg)'), B('Neto'), B('DDV'), B('Za plačilo z DDV'), B('Opozorila')]
+      ? [B('Stranka'), B('Spr. listov'), B('Kosov'), B('Teža (kg)'), B('Brez DDV'), B('DDV'), B('Z DDV'), B('Opozorila')]
       : [B('Stranka'), B('Spr. listov'), B('Kosov'), B('Teža (kg)'), B('Opozorila')]);
     let sL = 0, sK = 0, sKg = 0, sN = 0, sD = 0, sB = 0;
     skupine.forEach(g => {
@@ -7488,7 +7770,7 @@
       const ime = ORGIME[g.org_id] || 'Brez stranke';
       const money = !!g.cenikOn;
       const post = g.postavke || [];
-      let rows = [[{ v: ime + ' — osnova za račun', s: 2 }], ['Obdobje:', obd],
+      let rows = [[{ v: ime + ' · osnova za račun', s: 2 }], ['Obdobje:', obd],
         ['Spremnih listov:', INT(g.listov), '', 'Prevozi:', stevilo(g.redni) + ' redni' + (g.izredni ? ' · ' + stevilo(g.izredni) + ' izredni' : '')], []];
       rows.push(money ? [B('Artikel'), B('Cena/kos'), B('Količina'), B('Znesek')] : [B('Artikel'), B('Količina')]);
       if (post.length) post.forEach(p => {
@@ -7501,9 +7783,9 @@
       if (money) {
         rows.push([T('Skupaj kosov'), '', INTb(g.kosov), '']);
         rows.push([T('Teža perila (kg)'), '', KGb(g.kg), '']);
-        rows.push([T('Neto skupaj'), '', '', EURb(g.neto)]);
+        rows.push([T('Skupaj brez DDV'), '', '', EURb(g.neto)]);
         rows.push([T('DDV (22 %)'), '', '', EURb(g.ddv)]);
-        rows.push([T('Za plačilo (z DDV)'), '', '', EURb(g.bruto)]);
+        rows.push([T('Skupaj z DDV'), '', '', EURb(g.bruto)]);
       } else {
         rows.push([T('Skupaj kosov'), INTb(g.kosov)]);
         rows.push([T('Teža perila (kg)'), KGb(g.kg)]);
@@ -7514,60 +7796,57 @@
     prenesiXlsx('fakture_' + od + '_' + doo + '.xlsx', sheets);
   }
   function fakIzvozModal(nacin) {
-    const orgs = ORGSEZNAM.slice().sort((a, b) => (a.name || '').localeCompare(b.name || '', 'sl', { sensitivity: 'base' }));
+    const imaListe = {}; LISTI.forEach(l => { imaListe[l.org_id] = 1; });
+    const orgs = ORGSEZNAM.concat(Object.values(ORGVSE).filter(o => o.deleted_at && imaListe[o.id])).sort((a, b) => (a.name || '').localeCompare(b.name || '', 'sl', { sensitivity: 'base' }));
     const pad = n => String(n).padStart(2, '0');
     const iso = d => d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
     let od0 = ($('fakOd') && $('fakOd').value) || '', do0 = ($('fakDo') && $('fakDo').value) || '';
     if (!od0 || !do0) { const z = new Date(); od0 = iso(new Date(z.getFullYear(), z.getMonth(), 1)); do0 = iso(z); }
     const jePdf = nacin === 'pdf';
     const back = document.createElement('div'); back.className = 'sc-modal-back';
-    const checks = orgs.map(o => `<label class="fx-cli"><input type="checkbox" class="fx-org" value="${escape_(o.id)}" checked><span>${escape_(o.name)}</span></label>`).join('') || '<p class="u-sub">Ni strank.</p>';
+    const checks = orgs.map(o => `<label class="fx-cli"><input type="checkbox" class="fx-org" value="${escape_(o.id)}" checked><span>${escape_(o.name)}</span>${o.deleted_at ? '<small>Izbrisana</small>' : ''}</label>`).join('') || '<p class="u-sub">Ni strank</p>';
     back.innerHTML = '<div class="sc-modal sc-modal-wide" role="dialog" aria-modal="true">'
       + '<h4>' + (jePdf ? 'Osnova za račun' : 'Izvoz v Excel') + '</h4>'
       + '<div class="fx-dates"><label>Od<input type="date" class="sc-modal-input fx-od"></label><label>Do<input type="date" class="sc-modal-input fx-do"></label></div>'
       + '<label class="fx-cli fx-all"><input type="checkbox" class="fx-vse" checked><span>Vse stranke</span></label>'
+      + (orgs.length > 8 ? '<input type="search" class="sc-modal-input" placeholder="Iskanje strank …" aria-label="Iskanje strank" data-isci>' : '')
       + '<div class="fx-cli-list">' + checks + '</div>'
       + '<div class="fx-msg msg"></div>'
       + '<div class="sc-modal-acts"><button type="button" class="sc-modal-btn ghost" data-no>Prekliči</button><button type="button" class="sc-modal-btn primary" data-yes>Predogled</button></div>'
       + '</div>';
-    document.body.appendChild(back);
+    const zapri = obrazecOkno(back);
+    seznamIsci(back.querySelector('[data-isci]'), back.querySelector('.fx-cli-list'), '.fx-cli');
     const odI = back.querySelector('.fx-od'), doI = back.querySelector('.fx-do');
     odI.value = od0; doI.value = do0;
     const vse = back.querySelector('.fx-vse');
     const orgi = () => Array.prototype.slice.call(back.querySelectorAll('.fx-org'));
     vse.addEventListener('change', () => orgi().forEach(c => { c.checked = vse.checked; }));
     back.querySelector('.fx-cli-list').addEventListener('change', () => { vse.checked = orgi().every(c => c.checked); vse.indeterminate = !vse.checked && orgi().some(c => c.checked); });
-    requestAnimationFrame(() => back.classList.add('show'));
-    let done = false;
-    function zapri() { if (done) return; done = true; back.classList.remove('show'); document.removeEventListener('keydown', onKey); setTimeout(() => { if (back.parentNode) back.parentNode.removeChild(back); }, 180); }
-    function onKey(e) { if (e.key === 'Escape') zapri(); }
-    back.querySelector('[data-no]').addEventListener('click', zapri);
-    back.addEventListener('click', e => { if (e.target === back) zapri(); });
-    document.addEventListener('keydown', onKey);
     const msg = back.querySelector('.fx-msg');
     back.querySelector('[data-yes]').addEventListener('click', async function () {
       const od = odI.value, doo = doI.value;
       if (!fakDatumOK(od, doo)) { msg.className = 'fx-msg msg bad show'; msg.textContent = 'Datum »od« mora biti pred datumom »do«.'; return; }
       const izbrani = orgi().filter(c => c.checked).map(c => c.value);
-      if (!izbrani.length) { msg.className = 'fx-msg msg bad show'; msg.textContent = 'Izberi vsaj eno stranko.'; return; }
+      if (!izbrani.length) { msg.className = 'fx-msg msg bad show'; msg.textContent = 'Izberi vsaj eno stranko'; return; }
       const vseIzbrane = izbrani.length === orgi().length;
       const btn = this; btn.disabled = true; btn.textContent = 'Pripravljam …';
       msg.className = 'fx-msg msg'; msg.textContent = '';
-      const res = await fakZberi(od, doo, vseIzbrane ? null : izbrani);
+      let res; try { res = await fakZberi(od, doo, vseIzbrane ? null : izbrani); } catch (e) { res = { error: e }; }
+      if (!back.classList.contains('show')) return;   // okno je medtem zaprto: predogleda ne odpri
       btn.disabled = false; btn.textContent = 'Predogled';
-      if (res.error) { msg.className = 'fx-msg msg bad show'; msg.textContent = napakaBesedilo(res.error); return; }
+      if (res.error) { msg.className = 'fx-msg msg bad show'; msg.textContent = napakaKratko(res.error); return; }
       const skupine = res.skupine || [];
-      if (!skupine.length) { msg.className = 'fx-msg msg bad show'; msg.textContent = 'V izbranem obdobju ni spremnih listov.'; return; }
+      if (!skupine.length) { msg.className = 'fx-msg msg bad show'; msg.textContent = 'V izbranem obdobju ni spremnih listov'; return; }
       zapri();
       if (jePdf) {
         predogledDokument({
-          naslov: 'Osnova za račun — ' + (vseIzbrane ? 'vse stranke' : sklonStrank(izbrani.length)),
+          naslov: 'Osnova za račun · ' + (vseIzbrane ? 'vse stranke' : sklonStrank(izbrani.length)),
           docHtml: fakDokumentHtml(skupine, od, doo, 'Osnova za račun'),
           pdf: function () { return fakPdfDownload(skupine, od, doo); }
         });
       } else {
         predogledDokument({
-          naslov: 'Izvoz v Excel — ' + (vseIzbrane ? 'vse stranke' : sklonStrank(izbrani.length)),
+          naslov: 'Izvoz v Excel · ' + (vseIzbrane ? 'vse stranke' : sklonStrank(izbrani.length)),
           docHtml: fakXlsxPreviewHtml(skupine, od, doo),
           xlsx: function () { fakIzvozXlsx(od, doo, skupine); }
         });
@@ -7579,17 +7858,32 @@
   /* ══════════ CENIKI ══════════ */
   let CENIK = null;
   let CENIKMAP = null;
-  let CLANI = null; // članstva: povezave stranka↔artikel (articles), za skupni katalog
-  let _cenikPreCount = {};
-  let _cenikOpen = {};
+  let CENIKKOS = {};      // cene izbrisanih artiklov, ki so še na listih (Fakture, Statistika)
+  let CLANI = null;       // dejavni artikli strank (articles)
+  let CLANI_VSI = null;   // tudi upokojeni: izbrisani iz cenika ali iz prejšnjega cenika, a še na listih
   const DDV_STOPNJA = 0.22;
   function cenaFmt(n) { return (Number(n) || 0).toLocaleString('sl-SI', { minimumFractionDigits: 2, maximumFractionDigits: 2, useGrouping: 'always' }) + ' €'; }
-  // Preimenuj artikel povsod: članstva + arhivske postavke zadnjih 3 mesecev (ID ostane isti).
+  // Preimenuj artikel povsod: pri strankah in na listih zadnjih 3 mesecev, tudi potrjenih (šifra ostane ista). Napako vrže.
   async function posodobiImeArtikla(sifra, nm) {
     var pr = await sb.rpc('posodobi_ime_artikla', { p_sifra: sifra, p_ime: nm });
-    if (pr && pr.error) { await sb.from('articles').update({ name: nm }).eq('cena_sifra', sifra); }
-    if (CLANI) CLANI.forEach(function (a) { if (a.cena_sifra === sifra) a.name = nm; });
+    if (pr.error) throw pr.error;
+    (CLANI_VSI || []).forEach(function (a) { if (a.cena_sifra === sifra) a.name = nm; });
     pozabiPostavke();   // postavke listov so v pomnilniku s starim imenom — ob naslednjem odprtju se preberejo znova
+  }
+  // Število iz polja: »1.234,50«, »1234,5« in »12.5«; prazno → null, neveljaven vnos → NaN
+  function vnosStevilo(v) {
+    v = String(v == null ? '' : v).replace(/[\s\u00a0€]/g, '');
+    if (!v) return null;
+    if (v.indexOf(',') >= 0) v = v.replace(/\./g, '').replace(',', '.');
+    else if (/^\d{1,3}(\.\d{3}){2,}$/.test(v)) v = v.replace(/\./g, '');
+    return /^(\d+\.?\d*|\.\d+)$/.test(v) ? parseFloat(v) : NaN;
+  }
+  // Število → besedilo za polje: decimalna vejica, brez ločil tisočic (12.5 → »12,5«, z najmanj 2 mestoma »12,50«)
+  function vnosZapis(v, najmanj) {
+    if (v == null || v === '' || isNaN(v)) return '';
+    var s = String(Math.round(v * 1000) / 1000).split('.'), d = s[1] || '';
+    while (d.length < (najmanj || 0)) d += '0';
+    return s[0] + (d ? ',' + d : '');
   }
   // Isti artikel (ID) sme biti na spremnem listu le 1×: podvojene združi (sešteje kose).
   function zdruziPodvojene(arr) {
@@ -7601,22 +7895,12 @@
     });
     return out;
   }
-  var CENIK_RX = /^([A-ZČŠŽĐ][A-ZČŠŽĐ0-9.\s]*?)\s*-\s+\S/;
-  function cenikSkupina(naziv) { var m = (naziv || '').match(CENIK_RX); return m ? m[1].trim() : null; }
   function zgradiCenikMap() {
-    CENIKMAP = {}; _cenikPreCount = {};
-    (CENIK || []).forEach(function (x) {
-      CENIKMAP[x.sifra] = x;
-      if (!(x.org_id && ORGIME[x.org_id])) { var p = cenikSkupina(x.naziv); if (p) _cenikPreCount[p] = (_cenikPreCount[p] || 0) + 1; }
-    });
+    CENIKMAP = {};
+    (CENIK || []).forEach(function (x) { CENIKMAP[x.sifra] = x; });
   }
-  function cenikGroupKey(x) {
-    if (x.org_id && ORGIME[x.org_id]) return 'org:' + x.org_id;
-    return 'splosno';
-  }
-  // Vrstni red strank: skupna nastavitev (ureja se v Strankah), Cenik jo lahko lokalno prepiše.
+  // Vrstni red strank: skupna nastavitev (ureja se v Strankah)
   function custOrderMode() { try { return localStorage.getItem('sc-cust-order') || 'promet'; } catch (e) { return 'promet'; } }
-  function cenikOrderMode() { try { return localStorage.getItem('sc-cenik-order') || 'sledi'; } catch (e) { return 'sledi'; } }
   function razvrstiStranke(list, mode, kgm) {
     var arr = list.slice();
     if (mode === 'abeceda') {
@@ -7639,9 +7923,9 @@
   }
   async function _naloziCenik() {
     for (var i = 0; i < 2; i++) {
-      var g = DELI_GEN, r = await vseVrstice(function (a, b) { return sb.from('pricelist').select('sifra,koda,naziv,em,cena1,cena2,teza,org_id,sort_order,deleted_at,cena_potrjena').is('deleted_at', null).order('naziv').range(a, b); });
+      var g = DELI_GEN, r = await vseVrstice(function (a, b) { return sb.from('pricelist').select('sifra,koda,naziv,em,cena1,cena2,teza,org_id,sort_order,deleted_at,cena_potrjena').is('deleted_at', null).order('naziv').order('sifra').range(a, b); });
       if (r.error) {
-        var r2 = await vseVrstice(function (a, b) { return sb.from('pricelist').select('sifra,koda,naziv,em,cena1,cena2').order('naziv').range(a, b); });
+        var r2 = await vseVrstice(function (a, b) { return sb.from('pricelist').select('sifra,koda,naziv,em,cena1,cena2').order('naziv').order('sifra').range(a, b); });
         if (r2.error) return { ok: false, missing: true, error: r2.error };   // deli() napake ne hrani
         if (g !== DELI_GEN && i === 0) continue;
         CENIK = (r2.data || []).map(function (x) { return Object.assign({ org_id: null, sort_order: null }, x); });
@@ -7668,88 +7952,49 @@
     if (CLANI && !force) return CLANI;
     return deli('clani', async function () {
       for (var i = 0; i < 2; i++) {
-        var g = DELI_GEN, r = await vseVrstice(function (a, b) { return sb.from('articles').select('id,org_id,name,cena_sifra,sort_order,teza').order('id').range(a, b); });
+        var g = DELI_GEN, r = await vseVrstice(function (a, b) { return sb.from('articles').select('id,org_id,name,cena_sifra,sort_order,teza,aktiven,viden_app').order('id').range(a, b); });
         if (r.error) return { error: r.error };   // dosedanji artikli ostanejo; deli() napake ne hrani
-        if (g === DELI_GEN || i === 1) { CLANI = r.data || []; return CLANI; }   // med branjem se je kaj zapisalo → še enkrat (ne prepiši pravkar shranjenega)
+        if (g === DELI_GEN || i === 1) { CLANI_VSI = r.data || []; CLANI = CLANI_VSI.filter(function (a) { return a.aktiven !== false; }); _arhArtMap = null; return CLANI; }   // med branjem se je kaj zapisalo → še enkrat (ne prepiši pravkar shranjenega)
       }
     });
   }
-  function produktPoId(id) { id = normId(id); if (!id || !CENIK) return null; return CENIK.find(function (x) { return normId(x.koda) === id; }) || null; }
+  // Za obračun: postavka → artikel stranke → šifra cenika. Upokojen artikel vzame ceno in težo istoimenskega dejavnega
+  // (stranka je dobila drug cenik), sicer svojo zadnjo. Napako vrže: osnova za račun brez cen ne sme biti videti prava.
   async function naloziArtMap(orgFilter) {
-    // Vsi artikli (po straneh, ne le 1000) — iz skupnega seznama, ki si ga v 8 s delijo Statistika, Fakture in Artikli.
-    // Vrstni red po id kot prej v poizvedbi: pri dveh artiklih stranke z istim imenom obvelja zadnji.
-    await naloziClane(true);
-    const data = (CLANI || []).filter(function (a) { return !orgFilter || a.org_id === orgFilter; })
-      .sort(function (a, b) { return a.id < b.id ? -1 : a.id > b.id ? 1 : 0; });
-    const map = {}; const tez = {}; const byId = {};
-    data.forEach(a => {
-      var key = a.org_id + '|' + String(a.name || '').trim().toLowerCase();
-      if (a.cena_sifra != null) map[key] = a.cena_sifra;
-      if (a.teza != null && a.teza !== '') tez[key] = parseFloat(a.teza);
-      if (a.id) byId[a.id] = { sifra: a.cena_sifra, teza: (a.teza != null && a.teza !== '') ? parseFloat(a.teza) : null };
+    var nal = await naloziClane(true);
+    if (nal && nal.error) throw nal.error;
+    // pri istem imenu obvelja dejaven artikel, med več dejavnimi zadnji po id
+    var data = (CLANI_VSI || []).filter(function (a) { return !orgFilter || a.org_id === orgFilter; })
+      .sort(function (a, b) { return (a.aktiven !== false) - (b.aktiven !== false) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0); });
+    var map = {}, tez = {}, byId = {}, kljuc = function (a) { return a.org_id + '|' + String(a.name || '').trim().toLowerCase(); };
+    var kg = function (a) { return a.teza != null && a.teza !== '' ? parseFloat(a.teza) : null; };
+    data.forEach(function (a) { if (a.cena_sifra != null) map[kljuc(a)] = a.cena_sifra; if (kg(a) != null) tez[kljuc(a)] = kg(a); });
+    data.forEach(function (a) {
+      var star = a.aktiven === false, s = star && map[kljuc(a)] != null ? map[kljuc(a)] : a.cena_sifra;
+      byId[a.id] = { sifra: s, teza: star && tez[kljuc(a)] != null ? tez[kljuc(a)] : kg(a) };
     });
+    // cene izbrisanih artiklov, ki so še na listih
+    var brez = {}; Object.keys(map).forEach(function (k) { brez[map[k]] = 1; }); Object.keys(byId).forEach(function (k) { if (byId[k].sifra != null) brez[byId[k].sifra] = 1; });
+    brez = Object.keys(brez).filter(function (s) { return !(CENIKMAP && CENIKMAP[s]) && !CENIKKOS[s]; });
+    for (var i = 0; i < brez.length; i += 150) {
+      var r = await sb.from('pricelist').select('sifra,koda,naziv,cena1').in('sifra', brez.slice(i, i + 150));
+      if (r.error) throw r.error;
+      (r.data || []).forEach(function (x) { CENIKKOS[x.sifra] = x; });
+    }
     map.__teza = tez;
     map.__byId = byId;
     return map;
   }
-  function cenaZaArtikel(sifra) { return (sifra != null && CENIKMAP && CENIKMAP[sifra]) ? CENIKMAP[sifra].cena1 : null; }
+  function cenikZapis(sifra) { return sifra == null ? null : (CENIKMAP && CENIKMAP[sifra]) || CENIKKOS[sifra] || null; }
+  function cenaZaArtikel(sifra) { var x = cenikZapis(sifra); return x ? x.cena1 : null; }
   // ── ID artiklov: 2 črki + 3 številke (npr. PV001). Uporabnik jih dodeljuje sam. ──
   function normId(s) { return String(s == null ? '' : s).trim().toUpperCase(); }
-  function jeSc(koda) { return normId(koda).indexOf('SC') === 0; }
-  // Stranka »uporablja splošni cenik«: ima vsaj en artikel s ceno in vsi so SC-artikli.
-  function strankaSplosni(orgId) {
-    if (!CLANI) return false;
-    var priced = CLANI.filter(function (a) { return a.org_id === orgId && a.cena_sifra != null; });
-    if (!priced.length) return false;
-    return priced.every(function (a) { var p = CENIKMAP[a.cena_sifra]; return p && jeSc(p.koda); });
-  }
   function veljavenId(s) { return /^[A-ZČŠŽ]{2}[0-9]{3}$/.test(normId(s)); }
   function idZaseden(id, exceptSifra) { id = normId(id); if (!id || !CENIK) return null; var hit = CENIK.find(function (x) { return x.sifra !== exceptSifra && normId(x.koda) === id; }); return hit || null; }
   function pad3(n) { n = String(n); while (n.length < 3) n = '0' + n; return n; }
-  function nextPref(p) { var a = p.charCodeAt(0), b = p.charCodeAt(1) + 1; if (b > 90) { b = 65; a++; if (a > 90) a = 65; } return String.fromCharCode(a) + String.fromCharCode(b); }
-  function predlagajId() {
-    var best = null;
-    (CENIK || []).forEach(function (x) { var m = normId(x.koda).match(/^([A-Z]{2})([0-9]{3})$/); if (m) { var pref = m[1], num = parseInt(m[2], 10); if (!best || pref > best.pref || (pref === best.pref && num > best.num)) best = { pref: pref, num: num }; } });
-    if (!best) return '';
-    var num = best.num + 1, pref = best.pref; if (num > 999) { num = 1; pref = nextPref(pref); }
-    return pref + pad3(num);
-  }
-  // Naslednji prost SC-ID (SC001, SC002 …) za splošni cenik.
-  function nextSc() {
-    var max = 0;
-    (CENIK || []).forEach(function (x) { var m = normId(x.koda).match(/^SC([0-9]{3})$/); if (m) { var n = parseInt(m[1], 10); if (n > max) max = n; } });
-    var n = max + 1; if (n > 999) n = 999;
-    return 'SC' + pad3(n);
-  }
-  // Dodaj SKUPNI (deljeni) standardni artikel v splošni cenik (org_id = null → velja za vse).
-  async function dodajSplosniArtikel(name, id) {
-    await nalozicenik();
-    if (!/^SC[0-9]{3}$/.test(id)) { toast('ID splošnega artikla mora biti SC + 3 številke (npr. SC001).'); return; }
-    if (idZaseden(id, null)) { toast('ID ' + id + ' že obstaja.'); return; }
-    var sifra = await naslednjaSifra();
-    // vrstni red: ohrani trenutni prikaz obstoječih SC in dodaj NOVEGA na konec
-    var scList = (CENIK || []).filter(function (x) { return jeSc(x.koda); }).slice().sort(cenikSort);
-    var rec = { sifra: sifra, koda: id, naziv: name, em: 'kos', cena1: 0, cena2: 0, org_id: null, sort_order: scList.length };
-    var e = (await sb.from('pricelist').insert(rec)).error;
-    if (e) { toast(napakaBesedilo(e)); return; }
-    CENIK.push(rec);
-    // normaliziraj sort_order vseh SC (obstoječi po trenutnem vrstnem redu, nov na koncu) → stabilen vrstni red
-    var koncni = scList.concat([rec]); var ups = [];
-    koncni.forEach(function (p, i) { if (p.sort_order !== i) { p.sort_order = i; ups.push(sb.from('pricelist').update({ sort_order: i }).eq('sifra', p.sifra)); } });
-    zgradiCenikMap();
-    _cenikOpen['splosni'] = true;
-    if (ups.length) await Promise.all(ups);
-    // PROPAGACIJA: dodaj nov artikel VSEM strankam, ki imajo splošni cenik vklopljen
-    var ciljOrgi = (ORGSEZNAM || []).filter(function (o) { return strankaSplosni(o.id); });
-    var dodanih = 0;
-    for (var ci = 0; ci < ciljOrgi.length; ci++) {
-      var oid = ciljOrgi[ci].id;
-      var maxo = -1; (CLANI || []).forEach(function (a) { if (a.org_id === oid && typeof a.sort_order === 'number' && a.sort_order > maxo) maxo = a.sort_order; });
-      var ins = await sb.from('articles').insert({ org_id: oid, name: name, cena_sifra: sifra, sort_order: maxo + 1, viden_app: false }).select('id').maybeSingle();
-      if (!(ins && ins.error)) { if (CLANI) CLANI.push({ id: ins && ins.data ? ins.data.id : null, org_id: oid, name: name, cena_sifra: sifra, sort_order: maxo + 1 }); dodanih++; }
-    }
-    toast('Dodano v splošni cenik: ' + id + (dodanih ? ' · dodano ' + dodanih + ' strankam' : ''));
-    cenikRender();
+  // Ime cenika (nov ali preimenovan); oznaka cenika iz koša se s tem spet uporablja
+  function cenikImeShrani(pre, ime) {
+    return sb.from('article_groups').upsert({ prefix: pre, name: ime || null, deleted_at: null, clani: null, updated_at: new Date().toISOString() }, { onConflict: 'prefix' });
   }
   // Naslednja prosta šifra (PK) v ceniku — upošteva TUDI mehko izbrisane vrstice, da ne pride do trka.
   async function naslednjaSifra() {
@@ -7758,565 +8003,6 @@
       if (!r.error && r.data && r.data[0] && typeof r.data[0].sifra === 'number') maxS = Math.max(maxS, r.data[0].sifra); } catch (e) {}
     (CENIK || []).forEach(function (x) { if (x.sifra > maxS) maxS = x.sifra; });
     return maxS + 1;
-  }
-  function orgPodatki(orgId) {
-    var o = ORGSEZNAM.find(function (x) { return x.id === orgId; }); if (!o) return '';
-    return [o.legal_name, o.vat_id ? ('ID DDV: ' + o.vat_id) : '', o.address].filter(Boolean).map(escape_).join(' · ');
-  }
-  async function risiCeniki() {
-    const box = $('cenikList'); if (!box) return;
-    if (!risiCeniki._wired) {
-      const si = $('cenikIsci'); if (si) si.addEventListener('input', () => cenikRender());
-      const ib = $('cenikUvoz'); if (ib) ib.addEventListener('click', () => uvoziCenik());
-      const kb = $('cenikKos'); if (kb) kb.addEventListener('click', () => risiKos());
-      const cs = $('cenikSort2'); if (cs) { cs.value = cenikOrderMode(); cs.addEventListener('change', function () { try { localStorage.setItem('sc-cenik-order', cs.value); } catch (e) {} shraniNastavitve(); cenikRender(); }); }
-      risiCeniki._wired = true;
-    }
-    box.innerHTML = NALAGANJE;
-    const res = await nalozicenik(true);
-    if (!res.ok) {
-      CENIK = null;
-      box.innerHTML = '<div class="msg bad show">Tabele cenika ni v bazi.</div>';
-      if ($('cenikPod')) $('cenikPod').textContent = '';
-      return;
-    }
-    await naloziClane(true);
-    cenikRender();
-  }
-  function cenikVrsticaHtml(x, orgId, artId) {
-    var nm = x.naziv || '';
-    return '<div class="cenik-row" data-s="' + x.sifra + '" data-org="' + escape_(orgId || '') + '" data-art="' + (artId != null ? escape_(String(artId)) : '') + '"><div class="cenik-nm">' + escape_(nm) + '</div>' +
-      '<div class="cenik-meta">' + (x.koda ? escape_(normId(x.koda)) : 'brez ID') + ' · ' + escape_(x.em || 'kos') + '</div>' +
-      '<div class="cenik-cena"><span class="cenik-val">' + cenaFmt(x.cena1) + '</span>' +
-      (OSEBJE ? '<span class="cenik-acts"><button type="button" class="cenik-grip dnd-handle" title="Povleci za razvrščanje" aria-label="Razvrsti">' + DND_ICON + '</button><button type="button" class="cenik-edit" data-cedit="' + x.sifra + '" title="Uredi ceno" aria-label="Uredi">' + IKO_T_SVINC + '</button></span>' : '') +
-      '</div></div>';
-  }
-  function cenikRender() {
-    const box = $('cenikList'); if (!box) return;
-    var _sy = window.scrollY;
-    const q = (($('cenikIsci') && $('cenikIsci').value) || '').trim().toLowerCase();
-    if ($('cenikPod')) $('cenikPod').textContent = (CENIK && CENIK.length) ? (stevilo(CENIK.length) + ' artiklov · cene neto na kos') : '';
-    if (!CENIK) { box.innerHTML = '<div class="empty"><h3>Cenik ni na voljo</h3></div>'; return; }
-    function matchesQ(x) { return !q || (x.naziv || '').toLowerCase().includes(q) || normId(x.koda).toLowerCase().includes(q) || String(x.sifra) === q; }
-    // Skupni katalog: vsak izdelek je en zapis (pricelist); stranke so nanj POVEZANE prek članstev (articles).
-    var grupe = {};
-    function grp(orgId) { var k = 'org:' + orgId; if (!grupe[k]) grupe[k] = { key: k, org_id: orgId, label: ORGIME[orgId] || 'stranka', items: [], _seen: {} }; return grupe[k]; }
-    function pushItem(orgId, p, artId, ord) {
-      if (!(orgId && ORGIME[orgId])) return;
-      var g = grp(orgId);
-      if (g._seen[p.sifra]) { if (artId != null && g._seen[p.sifra].artId == null) { g._seen[p.sifra].artId = artId; g._seen[p.sifra].ord = (ord != null ? ord : g._seen[p.sifra].ord); } return; }
-      var it = { p: p, artId: (artId != null ? artId : null), ord: (ord != null ? ord : 1e9) };
-      g._seen[p.sifra] = it; g.items.push(it);
-    }
-    (CLANI || []).forEach(function (a) { if (a.cena_sifra == null) return; var p = CENIKMAP[a.cena_sifra]; if (!p || !matchesQ(p)) return; pushItem(a.org_id, p, a.id, a.sort_order); });
-    (CENIK || []).forEach(function (x) { if (x.org_id && ORGIME[x.org_id] && matchesQ(x)) pushItem(x.org_id, x, null, x.sort_order); });
-    if (!q && OSEBJE) ORGSEZNAM.forEach(function (o) { grp(o.id); });
-    if (q) { var any = Object.keys(grupe).some(function (k) { return grupe[k].items.length; }); if (!any) { box.innerHTML = '<div class="empty"><h3>Ni zadetkov</h3></div>'; return; } }
-    var _effMode = cenikOrderMode(); if (_effMode === 'sledi') _effMode = custOrderMode();
-    var _kgm = (typeof kgPoStrankiMesec === 'function') ? kgPoStrankiMesec() : {};
-    var ordOrg = {}; razvrstiStranke(ORGSEZNAM, _effMode, _kgm).forEach(function (o, i) { ordOrg[o.id] = i; });
-    var arr = Object.keys(grupe).map(function (k) { return grupe[k]; });
-    if (!arr.length) { box.innerHTML = '<div class="empty"><h3>Cenik je prazen</h3></div>'; return; }
-    arr.sort(function (a, b) { var d = (ordOrg[a.org_id] || 0) - (ordOrg[b.org_id] || 0); if (d) return d; return (a.label || '').localeCompare(b.label || '', 'sl'); });
-    // Splošni cenik — izoliran katalog vseh artiklov z ID, ki se začne s "SC"
-    var scItems = (CENIK || []).filter(function (x) { return normId(x.koda).indexOf('SC') === 0 && matchesQ(x); }).sort(cenikSort);
-    var scOpen = !!q || _cenikOpen['splosni'];
-    var scRows = scItems.map(function (p) { return cenikVrsticaHtml(p, '', null); }).join('');
-    var scAdd = OSEBJE ? ('<div class="art-add sc-add"><input type="text" class="sc-new" placeholder="Nov standardni artikel"><input type="text" class="sc-id-new" placeholder="ID" maxlength="5" value="' + escape_(nextSc()) + '"><button type="button" class="btn btn-narrow sc-add-btn">+ Dodaj</button></div>') : '';
-    var scBody = (scRows || '<p class="u-sub" style="padding:12px 16px 4px">Ni artiklov.</p>') + scAdd;
-    var scCard = OSEBJE ? ('<div class="cgrp splosni' + (scOpen ? ' open' : '') + '" data-key="splosni"><div class="cgrp-head-row"><button type="button" class="cgrp-h' + (scOpen ? ' open' : '') + '" data-cgrp="splosni" style="' + naslovnica(null, 'SC') + '"><span class="cgrp-name"><span class="cgrp-nm">Splošni cenik</span><span class="cgrp-sub">Standardni artikli za vse stranke</span></span><span class="cgrp-count">' + sklonArtiklov(scItems.length) + '</span><span class="cgrp-chev" aria-hidden="true">›</span></button></div><div class="cgrp-body' + (scOpen ? ' show' : '') + '">' + scBody + '</div></div>') : '';
-    var scWrap = scCard ? ('<div class="sc-isolate">' + scCard + '</div>') : '';
-    var stHead = (OSEBJE && arr.length) ? '<div class="cenik-sec-head">Ceniki po strankah</div>' : '';
-    box.innerHTML = scWrap + stHead + arr.map(function (g) {
-      var list = g.items.slice().sort(function (x, y) { return (x.ord || 0) - (y.ord || 0) || cenikSort(x.p, y.p); });
-      var rows = list.map(function (it) { return cenikVrsticaHtml(it.p, g.org_id, it.artId); }).join('');
-      var open = !!q || _cenikOpen[g.key];
-      var jeSpl = list.length && list.every(function (it) { return jeSc(it.p.koda); });
-      var sub = ''; var pod = orgPodatki(g.org_id); if (pod) sub = '<span class="cgrp-sub">' + pod + '</span>';
-      var splBtn = '<button type="button" class="cgrp-btn ghost sc-toggle' + (jeSpl ? ' on' : '') + '" data-splorg="' + g.org_id + '" data-splon="' + (jeSpl ? '1' : '0') + '">' + (jeSpl ? 'Splošni cenik: vklopljen' : 'Vklopi splošni cenik') + '</button>';
-      var bar = OSEBJE ? '<div class="cgrp-bar"><button type="button" class="cgrp-btn ghost" data-izvozorg="' + g.org_id + '">Izvozi</button><button type="button" class="cgrp-btn ghost" data-uvozorg="' + g.org_id + '">Uvozi</button>' + splBtn + '</div>' : '';
-      return '<div class="cgrp' + (open ? ' open' : '') + '" data-key="' + escape_(g.key) + '" data-org="' + escape_(g.org_id) + '"><div class="cgrp-head-row"><button type="button" class="cgrp-h' + (open ? ' open' : '') + '" data-cgrp="' + escape_(g.key) + '" style="' + naslovnica(null, g.org_id) + '">' +
-        '<span class="cgrp-name"><span class="cgrp-nm">' + escape_(g.label) + '</span>' + sub + '</span>' +
-        '<span class="cgrp-count">' + (jeSpl ? 'Splošni cenik · ' : '') + sklonArtiklov(list.length) + '</span><span class="cgrp-chev" aria-hidden="true">›</span></button></div>' +
-        '<div class="cgrp-body' + (open ? ' show' : '') + '">' + bar + rows + '</div></div>';
-    }).join('');
-    box.querySelectorAll('[data-cgrp]').forEach(function (h) {
-      h.addEventListener('click', function () {
-        var k = h.dataset.cgrp; var willOpen = !h.classList.contains('open');
-        if (willOpen) { // naenkrat naj bo odprta samo ena skupina
-          box.querySelectorAll('.cgrp-h.open').forEach(function (o) {
-            if (o !== h) { o.classList.remove('open'); _cenikOpen[o.dataset.cgrp] = false; var g2 = o.closest('.cgrp'); if (g2) { g2.classList.remove('open'); var b2 = g2.querySelector('.cgrp-body'); if (b2) b2.classList.remove('show'); } }
-          });
-        }
-        _cenikOpen[k] = willOpen; h.classList.toggle('open', willOpen);
-        var g = h.closest('.cgrp'); if (g) g.classList.toggle('open', willOpen);
-        var b = g ? g.querySelector('.cgrp-body') : null;
-        if (b) b.classList.toggle('show', willOpen);
-      });
-    });
-    box.querySelectorAll('[data-cedit]').forEach(bn => bn.addEventListener('click', e => { e.stopPropagation(); cenikUredi(bn); }));
-    box.querySelectorAll('[data-cdel]').forEach(bn => bn.addEventListener('click', e => { e.stopPropagation(); var row = bn.closest('.cenik-row'); cenikIzbrisi(parseInt(bn.dataset.cdel, 10), row ? row.dataset.org : null); }));
-    // vlečenje artiklov znotraj skupine → vrstni red članstva te stranke
-    box.querySelectorAll('.cgrp-body').forEach(function (body) {
-      dndSort(body, '.cenik-row', '.cenik-grip', function () { cenikShraniVrstniRed(body); });
-    });
-    box.querySelectorAll('[data-neworg]').forEach(bn => bn.addEventListener('click', e => { e.stopPropagation(); cenikNov(bn.dataset.neworg, bn); }));
-    box.querySelectorAll('[data-addexist]').forEach(bn => bn.addEventListener('click', e => { e.stopPropagation(); dodajObstojec(bn.dataset.addexist, bn); }));
-    box.querySelectorAll('[data-izvozorg]').forEach(bn => bn.addEventListener('click', e => { e.stopPropagation(); izvoziCenik(bn.dataset.izvozorg); }));
-    box.querySelectorAll('[data-uvozorg]').forEach(bn => bn.addEventListener('click', e => { e.stopPropagation(); uvoziVStranko(bn.dataset.uvozorg); }));
-    box.querySelectorAll('[data-splorg]').forEach(bn => bn.addEventListener('click', e => { e.stopPropagation(); preklopiSplosni(bn.dataset.splorg, bn.dataset.splon !== '1'); }));
-    { // dodajanje standardnih artiklov naravnost v splošni cenik
-      var _scNew = box.querySelector('.sc-new'), _scId = box.querySelector('.sc-id-new'), _scBtn = box.querySelector('.sc-add-btn');
-      var _scDodaj = function () { var nm = (_scNew.value || '').trim(); if (!nm) return; var id = normId(_scId.value) || nextSc(); dodajSplosniArtikel(nm, id); };
-      if (_scBtn) _scBtn.addEventListener('click', function (e) { e.stopPropagation(); _scDodaj(); });
-      [_scNew, _scId].forEach(function (el) { if (!el) return; el.addEventListener('click', function (e) { e.stopPropagation(); }); el.addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); _scDodaj(); } }); });
-    }
-    requestAnimationFrame(function () { window.scrollTo(0, _sy); });
-  }
-  function izvoziCenik(orgId) {
-    var o = ORGSEZNAM.find(function (x) { return x.id === orgId; }) || {};
-    var ime = o.name || 'stranka';
-    // enak nabor kot v prikazu Cenika: članstva (CLANI) + lastni artikli, brez podvajanj, po vrstnem redu
-    var _seen = {}, _items = [];
-    (CLANI || []).forEach(function (a) { if (a.org_id === orgId && a.cena_sifra != null) { var p = CENIKMAP[a.cena_sifra]; if (p && !_seen[p.sifra]) { _seen[p.sifra] = true; _items.push({ p: p, ord: (a.sort_order != null ? a.sort_order : 1e9) }); } } });
-    (CENIK || []).forEach(function (x) { if (x.org_id === orgId && !_seen[x.sifra]) { _seen[x.sifra] = true; _items.push({ p: x, ord: (x.sort_order != null ? x.sort_order : 1e9) }); } });
-    _items.sort(function (a, b) { return (a.ord - b.ord) || cenikSort(a.p, b.p); });
-    var rows = _items.map(function (it) { return it.p; });
-    var payload = { _sc: 'SMARTCLEAN_CENIK', v: 1, izvozeno: new Date().toISOString(),
-      stranka: { naziv: o.name || '', podjetje: o.legal_name || '', ddv: o.vat_id || '' },
-      artikli: rows.map(function (x) { return { id: normId(x.koda), naziv: x.naziv || '', em: x.em || 'kos', cena: (x.cena1 != null ? x.cena1 : 0) }; }) };
-    var json = JSON.stringify(payload).replace(/</g, '\\u003c');
-    var vrst = rows.map(function (x) { return '<tr><td class="id">' + escape_(normId(x.koda) || '—') + '</td><td>' + escape_(x.naziv || '') + '</td><td>' + escape_(x.em || 'kos') + '</td><td class="c">' + cenaFmt(x.cena1) + '</td></tr>'; }).join('');
-    var datum = new Date().toLocaleDateString('sl-SI');
-    var css = 'body{font-family:-apple-system,Segoe UI,Roboto,Arial,sans-serif;color:#111;margin:0;padding:32px;background:#f4f5f6}' +
-      '.wrap{max-width:760px;margin:0 auto;background:#fff;border:1px solid #e2e5e8;border-radius:12px;padding:28px 30px}' +
-      '.head{display:flex;justify-content:space-between;align-items:flex-start;gap:16px;border-bottom:2px solid #111;padding-bottom:14px;margin-bottom:18px}' +
-      'h1{margin:0;font-size:26px;letter-spacing:-.01em}.sub{color:#333;font-size:15px;margin-top:4px;font-weight:600}.sub2{color:#777;font-size:12px;margin-top:3px}' +
-      '.print{border:1px solid #111;background:#111;color:#fff;border-radius:100px;padding:9px 18px;font-size:13px;cursor:pointer}' +
-      'table{width:100%;border-collapse:collapse;font-size:14px}th,td{text-align:left;padding:9px 10px;border-bottom:1px solid #e6e9ec}' +
-      'th{background:#f2f4f5;text-transform:uppercase;font-size:11px;letter-spacing:.05em;color:#555}' +
-      'td.id{font-family:ui-monospace,Menlo,Consolas,monospace;color:#333;white-space:nowrap}td.c,th.c{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}' +
-      '.empty{color:#999;text-align:center;padding:20px}.foot{margin-top:14px;color:#777;font-size:12px;text-align:right}' +
-      '@media print{body{background:#fff;padding:0}.wrap{border:none;border-radius:0;max-width:none;padding:0}.print{display:none}}';
-    var doc = '<!doctype html><html lang="sl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Cenik — ' + escape_(ime) + '</title><style>' + css + '</style></head><body><div class="wrap">' +
-      '<div class="head"><div><h1>Cenik</h1><div class="sub">' + escape_(ime) + (o.legal_name ? ' · ' + escape_(o.legal_name) : '') + '</div><div class="sub2">Izvoženo ' + escape_(datum) + ' · SmartClean</div></div><button class="print" onclick="window.print()">Natisni</button></div>' +
-      '<table><thead><tr><th>ID</th><th>Artikel</th><th>EM</th><th class="c">Cena (neto/kos)</th></tr></thead><tbody>' + (vrst || '<tr><td colspan="4" class="empty">Prazen cenik</td></tr>') + '</tbody></table>' +
-      '<div class="foot">Skupaj artiklov: ' + rows.length + '</div></div>' +
-      '<script type="application/json" id="sc-cenik-data">' + json + '<\/script></body></html>';
-    var blob = new Blob([doc], { type: 'text/html;charset=utf-8' });
-    var url = URL.createObjectURL(blob);
-    var a = document.createElement('a');
-    a.href = url; a.download = 'cenik-' + String(o.name || 'stranka').replace(/[^a-zA-Z0-9._-]+/g, '_') + '.html';
-    document.body.appendChild(a); a.click(); document.body.removeChild(a);
-    setTimeout(function () { URL.revokeObjectURL(url); }, 1500);
-    toast('Cenik izvožen (' + sklonArtiklov(rows.length) + ')');
-  }
-  function izbrisiStranko(orgId, btn) {
-    const bar = btn.closest('.cgrp-bar');
-    if (bar.nextElementSibling && bar.nextElementSibling.classList && bar.nextElementSibling.classList.contains('cenik-delconf')) { cenikRender(); return; }
-    const ime = ORGIME[orgId] || 'stranko';
-    bar.insertAdjacentHTML('afterend', '<div class="cenik-delconf"><p class="cenik-warn">' + IKO_T_POZOR + 'Res izbrišem stranko <b>' + escape_(ime) + '</b>? Skrita bo iz Strank, Faktur in cenika. Artikli in spremni listi ostanejo. Obnoviš jo lahko 30 dni v »Nedavno izbrisani«.</p><div class="cgrp-bar"><button type="button" class="cgrp-btn ghost cenik-delconf-no">Prekliči</button><button type="button" class="cgrp-btn danger cenik-delconf-yes">Izbriši</button></div></div>');
-    const wrap = bar.nextElementSibling;
-    wrap.querySelector('.cenik-delconf-no').addEventListener('click', e => { e.stopPropagation(); cenikRender(); });
-    wrap.querySelector('.cenik-delconf-yes').addEventListener('click', async e => {
-      e.stopPropagation();
-      const { error } = await sb.from('orgs').update({ deleted_at: new Date().toISOString() }).eq('id', orgId);
-      if (error) { toast(napakaBesedilo(error)); return; }
-      ORGSEZNAM = ORGSEZNAM.filter(o => o.id !== orgId); delete ORGIME[orgId]; zgradiCenikMap();
-      toast('Stranka izbrisana (obnovljiva 30 dni)');
-      cenikRender();
-    });
-  }
-  async function cenikShraniVrstniRed(body) {
-    var g = body.closest ? body.closest('.cgrp') : null;
-    var orgId = g ? g.dataset.org : null;
-    var els = [].slice.call(body.querySelectorAll('.cenik-row'));
-    if (!els.length) return;
-    // Splošni cenik: vrstni red je skupen → shrani v pricelist.sort_order
-    if (g && g.dataset.key === 'splosni') {
-      var supd = [];
-      els.forEach(function (el, i) { var sif = parseInt(el.dataset.s, 10); if (isNaN(sif)) return; supd.push(sb.from('pricelist').update({ sort_order: i }).eq('sifra', sif)); if (CENIKMAP[sif]) CENIKMAP[sif].sort_order = i; });
-      var sres = await Promise.all(supd);
-      if (sres.some(function (r) { return r.error; })) toast('Vrstni red morda ni v celoti shranjen.');
-      return;
-    }
-    if (!orgId) return;
-    var updates = [];
-    els.forEach(function (el, i) {
-      var sif = parseInt(el.dataset.s, 10); if (isNaN(sif)) return;
-      // vrstni red je per-stranka → shrani v članstvo (articles.sort_order)
-      updates.push(sb.from('articles').update({ sort_order: i }).eq('org_id', orgId).eq('cena_sifra', sif));
-      if (CLANI) CLANI.forEach(function (a) { if (a.org_id === orgId && a.cena_sifra === sif) a.sort_order = i; });
-      if (CENIKMAP[sif] && CENIKMAP[sif].org_id === orgId) CENIKMAP[sif].sort_order = i;
-    });
-    var res = await Promise.all(updates);
-    if (res.some(function (r) { return r.error; })) toast('Vrstni red morda ni v celoti shranjen.');
-  }
-  function izbrisiSkupino(prefix, btn) {
-    const bar = btn.closest('.cgrp-bar');
-    if (bar.nextElementSibling && bar.nextElementSibling.classList && bar.nextElementSibling.classList.contains('cenik-delconf')) { cenikRender(); return; }
-    const sifre = CENIK.filter(x => !x.org_id && cenikSkupina(x.naziv) === prefix).map(x => x.sifra);
-    bar.insertAdjacentHTML('afterend', '<div class="cenik-delconf"><p class="cenik-warn">' + IKO_T_POZOR + 'Izbrišem celotno skupino <b>' + escape_(prefix) + '</b> (' + sifre.length + ' artiklov)? Gredo v koš — obnoviš jih lahko 30 dni v »Nedavno izbrisani«.</p><div class="cgrp-bar"><button type="button" class="cgrp-btn ghost cenik-delconf-no">Prekliči</button><button type="button" class="cgrp-btn danger cenik-delconf-yes">Izbriši ' + sifre.length + ' art.</button></div></div>');
-    const wrap = bar.nextElementSibling;
-    wrap.querySelector('.cenik-delconf-no').addEventListener('click', e => { e.stopPropagation(); cenikRender(); });
-    wrap.querySelector('.cenik-delconf-yes').addEventListener('click', async e => {
-      e.stopPropagation();
-      if (!sifre.length) { cenikRender(); return; }
-      const { error } = await sb.from('pricelist').update({ deleted_at: new Date().toISOString() }).in('sifra', sifre);
-      if (error) { toast(napakaBesedilo(error)); return; }
-      CENIK = CENIK.filter(x => sifre.indexOf(x.sifra) < 0); zgradiCenikMap();
-      toast('Skupina izbrisana (' + sklonArtiklov(sifre.length) + ', obnovljivo 30 dni)');
-      cenikRender();
-    });
-  }
-  function cenikUredi(btn) {
-    const s = parseInt(btn.dataset.cedit, 10);
-    const rec = CENIKMAP[s]; if (!rec) return;
-    const row = btn.closest('.cenik-row');
-    row.innerHTML = '<div class="cenik-edit-form"><input type="text" class="cenik-nm-in" placeholder="Naziv artikla">' +
-      '<div class="cenik-edit-r"><label class="cenik-mini-lab">ID<input type="text" class="cenik-id-in" maxlength="5" placeholder="PV001"></label>' +
-      '<label class="cenik-mini-lab">Cena €<input type="text" class="cenik-in" inputmode="decimal" placeholder="0,00"></label>' +
-      '<button type="button" class="btn-mini cenik-save">Shrani</button><button type="button" class="cenik-x cenik-cancel" title="Prekliči">' + IKO_ZAPRI + '</button></div></div>';
-    const nmIn = row.querySelector('.cenik-nm-in'), cIn = row.querySelector('.cenik-in'), idIn = row.querySelector('.cenik-id-in');
-    nmIn.value = rec.naziv || ''; cIn.value = String(rec.cena1).replace('.', ','); idIn.value = normId(rec.koda);
-    nmIn.focus();
-    [nmIn, cIn, idIn].forEach(el => el.addEventListener('click', e => e.stopPropagation()));
-    const shrani = async () => {
-      const nm = nmIn.value.trim();
-      const v = parseFloat(String(cIn.value).replace(',', '.'));
-      const novId = normId(idIn.value);
-      const curId = normId(rec.koda);
-      if (!nm) { toast('Vpiši naziv'); return; }
-      if (isNaN(v) || v < 0) { toast('Neveljavna cena'); return; }
-      if (novId && !veljavenId(novId)) { toast('Šifra ima 2 črki in 3 številke, na primer PV001.'); idIn.focus(); return; }
-      if (novId && novId !== curId) { const z = idZaseden(novId, s); if (z) { toast('ID ' + novId + ' že uporablja: ' + (z.naziv || '#' + z.sifra)); idIn.focus(); return; } }
-      const patch = { naziv: nm, cena1: v, updated_at: new Date().toISOString() };
-      if (novId !== curId) patch.koda = novId;
-      const { error } = await sb.from('pricelist').update(patch).eq('sifra', s);
-      if (error) { toast(napakaBesedilo(error)); return; }
-      if (nm !== rec.naziv) { await posodobiImeArtikla(s, nm); }
-      rec.naziv = nm; rec.cena1 = v; if (novId !== curId) rec.koda = novId; zgradiCenikMap();
-      toast('Shranjeno.');
-      cenikRender();
-    };
-    row.querySelector('.cenik-save').addEventListener('click', e => { e.stopPropagation(); shrani(); });
-    row.querySelector('.cenik-cancel').addEventListener('click', e => { e.stopPropagation(); cenikRender(); });
-    cIn.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); shrani(); } else if (e.key === 'Escape') { cenikRender(); } });
-    idIn.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); shrani(); } });
-    nmIn.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); cIn.focus(); } });
-  }
-  async function cenikIzbrisi(s, orgId) {
-    s = parseInt(s, 10);
-    const rec = CENIKMAP[s]; if (!rec) return;
-    var _ok = await potrdiModal({ naslov: 'Odstrani artikel?', sporocilo: (rec.naziv || ('#' + s)) + (orgId ? ' · ' + (ORGIME[orgId] || '') : ''), potrdi: 'Odstrani', nevarno: true });
-    if (!_ok) return;
-    // odstrani povezavo (članstvo) te stranke z artiklom
-    if (orgId) {
-      const e1 = (await sb.from('articles').delete().eq('org_id', orgId).eq('cena_sifra', s)).error;
-      if (e1) { toast(napakaBesedilo(e1)); return; }
-      if (CLANI) CLANI = CLANI.filter(function (a) { return !(a.org_id === orgId && a.cena_sifra === s); });
-    }
-    // če je artikel LASTEN tej stranki (ni deljen), ga tudi mehko izbriši iz kataloga
-    if (rec.org_id === orgId) {
-      await sb.from('pricelist').update({ deleted_at: new Date().toISOString() }).eq('sifra', s);
-      CENIK = CENIK.filter(function (x) { return x.sifra !== s; }); zgradiCenikMap();
-      toast('Artikel odstranjen (obnovljiv 30 dni)');
-    } else {
-      toast('Artikel odstranjen iz cenika stranke');
-    }
-    cenikRender();
-  }
-  function cenikNov(orgId, btn) {
-    const bar = btn.closest('.cgrp-bar');
-    if (bar.nextElementSibling && bar.nextElementSibling.classList && bar.nextElementSibling.classList.contains('cenik-nov')) { cenikRender(); return; }
-    bar.insertAdjacentHTML('afterend', '<div class="cenik-nov"><input type="text" class="cenik-nov-nm" placeholder="Naziv novega artikla"><div class="cenik-nov-r"><input type="text" class="cenik-nov-c" inputmode="decimal" placeholder="Cena €"><button type="button" class="btn-mini cenik-nov-save">Ustvari</button><button type="button" class="cenik-x cenik-nov-cancel">' + IKO_ZAPRI + '</button></div></div>');
-    const wrap = bar.nextElementSibling;
-    const nmIn = wrap.querySelector('.cenik-nov-nm'), cIn = wrap.querySelector('.cenik-nov-c');
-    nmIn.focus();
-    [nmIn, cIn].forEach(el => el.addEventListener('click', e => e.stopPropagation()));
-    const ustvari = async () => {
-      const nm = nmIn.value.trim(); const v = parseFloat(String(cIn.value).replace(',', '.')) || 0;
-      if (!nm) { toast('Vpiši naziv'); return; }
-      const nova = await naslednjaSifra();
-      const key = orgId ? ('org:' + orgId) : 'splosno';
-      const sibs = CENIK.filter(x => cenikGroupKey(x) === key);
-      const so = sibs.reduce((m, x) => Math.max(m, x.sort_order != null ? x.sort_order : 0), 0) + 1;
-      const novaRec = { sifra: nova, koda: '', naziv: nm, em: 'kos', cena1: v, cena2: 0, org_id: orgId || null, sort_order: so };
-      const { error } = await sb.from('pricelist').insert(novaRec);
-      if (error) { toast(napakaBesedilo(error)); return; }
-      if (orgId) {
-        const { data: maxd } = await sb.from('articles').select('sort_order').eq('org_id', orgId).order('sort_order', { ascending: false }).limit(1);
-        const aOrder = ((maxd && maxd[0] && maxd[0].sort_order) || 0) + 1;
-        const ai = await sb.from('articles').insert({ org_id: orgId, name: nm, sort_order: aOrder, cena_sifra: nova, viden_app: true }).select('id').maybeSingle();
-        if (CLANI) CLANI.push({ id: ai.data ? ai.data.id : null, org_id: orgId, name: nm, cena_sifra: nova, sort_order: aOrder });
-      }
-      CENIK.push(novaRec); zgradiCenikMap();
-      _cenikOpen[key] = true;
-      toast(orgId ? 'Artikel ustvarjen in povezan s stranko' : 'Artikel ustvarjen');
-      cenikRender();
-    };
-    wrap.querySelector('.cenik-nov-save').addEventListener('click', e => { e.stopPropagation(); ustvari(); });
-    wrap.querySelector('.cenik-nov-cancel').addEventListener('click', e => { e.stopPropagation(); cenikRender(); });
-    cIn.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); ustvari(); } });
-    nmIn.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); cIn.focus(); } });
-  }
-  // Dodaj OBSTOJEČ artikel (že v bazi) tej stranki — deljeni katalog: le povezava, brez kopije.
-  function dodajObstojec(orgId, btn) {
-    const bar = btn.closest('.cgrp-bar');
-    if (bar.nextElementSibling && bar.nextElementSibling.classList && bar.nextElementSibling.classList.contains('cenik-pick')) { cenikRender(); return; }
-    bar.insertAdjacentHTML('afterend', '<div class="cenik-pick"><input type="text" class="cenik-pick-in" placeholder="Iskanje po ID ali nazivu …"><div class="cenik-pick-list"></div><div class="cgrp-bar"><button type="button" class="cgrp-btn ghost cenik-pick-cancel">Zapri</button></div></div>');
-    const wrap = bar.nextElementSibling, inp = wrap.querySelector('.cenik-pick-in'), listEl = wrap.querySelector('.cenik-pick-list');
-    inp.addEventListener('click', e => e.stopPropagation()); inp.focus();
-    var ze = {}; (CLANI || []).forEach(function (a) { if (a.org_id === orgId && a.cena_sifra != null) ze[a.cena_sifra] = true; }); (CENIK || []).forEach(function (x) { if (x.org_id === orgId) ze[x.sifra] = true; });
-    function render() {
-      var qq = inp.value.trim().toLowerCase();
-      var seen = {}, prods = [];
-      (CENIK || []).forEach(function (x) {
-        if (ze[x.sifra] || seen[x.sifra]) return; seen[x.sifra] = true;
-        if (qq && !((x.naziv || '').toLowerCase().includes(qq) || normId(x.koda).toLowerCase().includes(qq))) return;
-        prods.push(x);
-      });
-      prods.sort(function (a, b) { return (a.naziv || '').localeCompare(b.naziv || '', 'sl'); });
-      prods = prods.slice(0, 80);
-      listEl.innerHTML = prods.length ? prods.map(function (x) { return '<button type="button" class="cenik-pick-item" data-s="' + x.sifra + '"><span class="pk-id">' + escape_(normId(x.koda) || '—') + '</span><span class="pk-nm">' + escape_(x.naziv || '') + '</span><b class="pk-c">' + cenaFmt(x.cena1) + '</b></button>'; }).join('') : '<p class="u-sub" style="padding:10px 4px">Ni artiklov za dodati.</p>';
-      listEl.querySelectorAll('.cenik-pick-item').forEach(function (b) { b.addEventListener('click', function (e) { e.stopPropagation(); izberi(parseInt(b.dataset.s, 10)); }); });
-    }
-    async function izberi(sif) {
-      var p = CENIKMAP[sif]; if (!p) return;
-      var maxo = 0; (CLANI || []).forEach(function (a) { if (a.org_id === orgId && a.sort_order != null && a.sort_order > maxo) maxo = a.sort_order; });
-      var ins = await sb.from('articles').insert({ org_id: orgId, name: p.naziv || '', cena_sifra: sif, sort_order: maxo + 1, viden_app: true }).select('id').maybeSingle();
-      if (ins.error) { toast(napakaBesedilo(ins.error)); return; }
-      if (CLANI) CLANI.push({ id: ins.data ? ins.data.id : null, org_id: orgId, name: p.naziv || '', cena_sifra: sif, sort_order: maxo + 1 });
-      _cenikOpen['org:' + orgId] = true;
-      toast('Artikel dodan stranki');
-      cenikRender();
-    }
-    inp.addEventListener('input', render);
-    wrap.querySelector('.cenik-pick-cancel').addEventListener('click', function (e) { e.stopPropagation(); cenikRender(); });
-    render();
-  }
-  // Uvoz cenika iz portalskega HTML izvoza v izbrano stranko (nadomesti njen cenik).
-  function uvoziVStranko(orgId) {
-    var inp = document.createElement('input');
-    inp.type = 'file'; inp.accept = '.html,text/html'; inp.style.display = 'none';
-    document.body.appendChild(inp);
-    inp.addEventListener('change', function () {
-      var f = inp.files && inp.files[0]; document.body.removeChild(inp);
-      if (!f) return;
-      if (!/\.html?$/i.test(f.name)) { toast('Napačna datoteka: dovoljen je samo portalski izvoz cenika (.html).'); return; }
-      var rd = new FileReader();
-      rd.onload = function () {
-        var txt = String(rd.result || '');
-        var m = txt.match(/<script[^>]*id="sc-cenik-data"[^>]*>([\s\S]*?)<\/script>/i);
-        var data = null; if (m) { try { data = JSON.parse(m[1].replace(/\\u003c/gi, '<')); } catch (e) { data = null; } }
-        if (!data || data._sc !== 'SMARTCLEAN_CENIK' || !Array.isArray(data.artikli)) { toast('Datoteka ni veljaven izvoz cenika iz portala.'); return; }
-        uporabiUvoz(orgId, data);
-      };
-      rd.readAsText(f);
-    });
-    inp.click();
-  }
-  async function uporabiUvoz(orgId, data) {
-    var o = ORGSEZNAM.find(function (x) { return x.id === orgId; }) || {};
-    var ok0 = await potrdiModal({
-      naslov: 'Uvozi cenik',
-      sporocilo: 'Uvozim ' + data.artikli.length + ' artiklov v cenik stranke »' + (o.name || '') + '«? Obstoječi cenik te stranke bo nadomeščen (artikli se povežejo po ID). Cene in nazivi so skupni za vse stranke z istim ID.',
-      potrdi: 'Uvozi', nevarno: true
-    });
-    if (!ok0) return;
-    toast('Uvažam …');
-    var ciljneSifre = [];
-    for (var i = 0; i < data.artikli.length; i++) {
-      var a = data.artikli[i]; var id = normId(a.id);
-      var naziv = String(a.naziv || '').trim(); var cena = (typeof a.cena === 'number') ? a.cena : (parseFloat(String(a.cena).replace(',', '.')) || 0);
-      var em = String(a.em || 'kos');
-      var prod = id ? produktPoId(id) : null;
-      if (prod) {
-        // obstoječ skupni artikel → posodobi naziv+ceno (velja za vse)
-        if (prod.naziv !== naziv || prod.cena1 !== cena) { await sb.from('pricelist').update({ naziv: naziv, cena1: cena, em: em }).eq('sifra', prod.sifra); prod.naziv = naziv; prod.cena1 = cena; prod.em = em; }
-        ciljneSifre.push(prod.sifra);
-      } else {
-        var nova = await naslednjaSifra();
-        var rec = { sifra: nova, koda: id, naziv: naziv, em: em, cena1: cena, cena2: 0, org_id: null, sort_order: null };
-        var pe = await sb.from('pricelist').insert(rec).error;
-        if (pe) { toast('Napaka pri artiklu ' + (id || naziv) + ': ' + pe.message); continue; }
-        CENIK.push(rec); zgradiCenikMap();
-        ciljneSifre.push(nova);
-      }
-    }
-    // trenutna članstva te stranke
-    var obst = {}; (CLANI || []).forEach(function (a) { if (a.org_id === orgId && a.cena_sifra != null) obst[a.cena_sifra] = a; });
-    // dodaj manjkajoča članstva (po vrsti iz datoteke)
-    for (var j = 0; j < ciljneSifre.length; j++) {
-      var sif = ciljneSifre[j];
-      if (obst[sif]) { await sb.from('articles').update({ sort_order: j }).eq('org_id', orgId).eq('cena_sifra', sif); obst[sif].sort_order = j; delete obst[sif]; }
-      else { var p = CENIKMAP[sif]; var ins = await sb.from('articles').insert({ org_id: orgId, name: (p ? p.naziv : '') || '', cena_sifra: sif, sort_order: j, viden_app: false }).select('id').maybeSingle(); if (CLANI) CLANI.push({ id: ins.data ? ins.data.id : null, org_id: orgId, name: (p ? p.naziv : '') || '', cena_sifra: sif, sort_order: j }); }
-    }
-    // odstrani članstva, ki jih v datoteki ni
-    var odstrani = Object.keys(obst);
-    for (var k = 0; k < odstrani.length; k++) {
-      var s2 = parseInt(odstrani[k], 10);
-      await sb.from('articles').delete().eq('org_id', orgId).eq('cena_sifra', s2);
-      if (CLANI) CLANI = CLANI.filter(function (a) { return !(a.org_id === orgId && a.cena_sifra === s2); });
-      var rec2 = CENIKMAP[s2]; if (rec2 && rec2.org_id === orgId) { await sb.from('pricelist').update({ deleted_at: new Date().toISOString() }).eq('sifra', s2); CENIK = CENIK.filter(function (x) { return x.sifra !== s2; }); zgradiCenikMap(); }
-    }
-    _cenikOpen['org:' + orgId] = true;
-    toast('Uvoženo: ' + ciljneSifre.length + ' artiklov');
-    cenikRender();
-  }
-  // JEDRO: vklopi/izklopi splošni cenik za stranko (spremeni bazo + CENIK/CLANI).
-  //  on=true  → stranki dodeli VSE SC-artikle (nadomesti obstoječe cene).
-  //  on=false → seznam artiklov stranke se ISPRAZNI (odstrani vsa članstva in lastne artikle).
-  async function nastaviSplosni(orgId, on) {
-    if (on) {
-      var sc = (CENIK || []).filter(function (x) { return jeSc(x.koda); }).slice().sort(cenikSort);
-      if (!sc.length) { toast('Splošni cenik je prazen.'); return false; }
-      var ciljneSifre = sc.map(function (x) { return x.sifra; });
-      var obst = {}; (CLANI || []).forEach(function (a) { if (a.org_id === orgId && a.cena_sifra != null) obst[a.cena_sifra] = a; });
-      for (var j = 0; j < ciljneSifre.length; j++) {
-        var sif = ciljneSifre[j];
-        if (obst[sif]) { await sb.from('articles').update({ sort_order: j }).eq('org_id', orgId).eq('cena_sifra', sif); obst[sif].sort_order = j; delete obst[sif]; }
-        else { var p = CENIKMAP[sif]; var ins = await sb.from('articles').insert({ org_id: orgId, name: (p ? p.naziv : '') || '', cena_sifra: sif, sort_order: j, viden_app: false }).select('id').maybeSingle(); if (CLANI) CLANI.push({ id: ins.data ? ins.data.id : null, org_id: orgId, name: (p ? p.naziv : '') || '', cena_sifra: sif, sort_order: j }); }
-      }
-      var odstrani = Object.keys(obst);
-      for (var k = 0; k < odstrani.length; k++) {
-        var s2 = parseInt(odstrani[k], 10);
-        await sb.from('articles').delete().eq('org_id', orgId).eq('cena_sifra', s2);
-        if (CLANI) CLANI = CLANI.filter(function (a) { return !(a.org_id === orgId && a.cena_sifra === s2); });
-        var rec2 = CENIKMAP[s2]; if (rec2 && rec2.org_id === orgId) { await sb.from('pricelist').update({ deleted_at: new Date().toISOString() }).eq('sifra', s2); CENIK = CENIK.filter(function (x) { return x.sifra !== s2; }); zgradiCenikMap(); }
-      }
-      var brez = (CLANI || []).filter(function (a) { return a.org_id === orgId && a.cena_sifra == null && a.id != null; });
-      for (var m = 0; m < brez.length; m++) { await sb.from('articles').delete().eq('id', brez[m].id); }
-      if (CLANI) CLANI = CLANI.filter(function (a) { return !(a.org_id === orgId && a.cena_sifra == null); });
-      return true;
-    } else {
-      // IZKLOP → prazen seznam: odstrani vsa članstva stranke in njene lastne NE-SC artikle.
-      // SC-artiklov (splošni cenik) NIKOLI ne brišemo — so skupni in veljajo za vse.
-      var lastni = (CENIK || []).filter(function (x) { return x.org_id === orgId && !jeSc(x.koda); }).map(function (x) { return x.sifra; });
-      await sb.from('articles').delete().eq('org_id', orgId);
-      if (CLANI) CLANI = CLANI.filter(function (a) { return a.org_id !== orgId; });
-      for (var i2 = 0; i2 < lastni.length; i2++) { await sb.from('pricelist').update({ deleted_at: new Date().toISOString() }).eq('sifra', lastni[i2]); }
-      if (lastni.length) { var _ls = {}; lastni.forEach(function (s) { _ls[s] = 1; }); CENIK = CENIK.filter(function (x) { return !_ls[x.sifra]; }); zgradiCenikMap(); }
-      return true;
-    }
-  }
-  // Preklop iz Ceniki (z opozorilom) — vklop nadomesti cene, izklop izprazni seznam.
-  async function preklopiSplosni(orgId, on) {
-    var o = ORGSEZNAM.find(function (x) { return x.id === orgId; }) || {};
-    var ime = o.name || 'stranko';
-    var ok0 = await potrdiModal(on ? {
-      naslov: 'Vklopi splošni cenik',
-      sporocilo: 'Vklopim splošni cenik za »' + ime + '«? To nadomesti obstoječe cene in artikle te stranke s splošnim cenikom.',
-      potrdi: 'Vklopi'
-    } : {
-      naslov: 'Izklopi splošni cenik',
-      sporocilo: 'Izklopim splošni cenik za »' + ime + '«? Seznam artiklov te stranke bo prazen.',
-      potrdi: 'Izklopi in izprazni', nevarno: true
-    });
-    if (!ok0) return;
-    toast(on ? 'Vklapljam splošni cenik …' : 'Izklapljam …');
-    _cenikOpen['org:' + orgId] = true;
-    var ok = await nastaviSplosni(orgId, on);
-    if (ok === false) return;
-    toast(on ? 'Splošni cenik vklopljen' : 'Splošni cenik izklopljen (seznam prazen)');
-    cenikRender();
-  }
-  function cenikPoveziPrefix(prefix, btn) {
-    const bar = btn.closest('.cgrp-bar');
-    if (bar.nextElementSibling && bar.nextElementSibling.classList && bar.nextElementSibling.classList.contains('cenik-orgpick')) { cenikRender(); return; }
-    bar.insertAdjacentHTML('afterend', '<div class="cenik-orgpick"><input type="text" class="cenik-org-in" placeholder="Iskanje stranke …"><div class="cenik-org-list"></div><div class="cgrp-bar"><button type="button" class="cgrp-btn ghost cenik-org-cancel">Prekliči</button></div></div>');
-    const wrap = bar.nextElementSibling;
-    const inp = wrap.querySelector('.cenik-org-in'), listEl = wrap.querySelector('.cenik-org-list');
-    inp.focus(); inp.addEventListener('click', e => e.stopPropagation());
-    function render() {
-      const qq = inp.value.trim().toLowerCase();
-      let orgs = ORGSEZNAM.filter(o => !qq || (o.name || '').toLowerCase().includes(qq) || (o.legal_name || '').toLowerCase().includes(qq));
-      orgs = orgs.slice(0, 40);
-      listEl.innerHTML = orgs.length ? orgs.map(o => '<button type="button" class="cenik-org-item" data-o="' + o.id + '"><span>' + escape_(o.name) + '</span><small>' + escape_(o.legal_name || '') + '</small></button>').join('') : '<p class="u-sub" style="padding:10px 4px">Ni strank.</p>';
-      listEl.querySelectorAll('.cenik-org-item').forEach(b => b.addEventListener('click', e => { e.stopPropagation(); izberi(b.dataset.o); }));
-    }
-    async function izberi(orgId) {
-      const sifre = CENIK.filter(x => !x.org_id && cenikSkupina(x.naziv) === prefix).map(x => x.sifra);
-      if (!sifre.length) { toast('Ni artiklov za povezavo'); return; }
-      const { error } = await sb.from('pricelist').update({ org_id: orgId }).in('sifra', sifre);
-      if (error) { toast(napakaBesedilo(error)); return; }
-      CENIK.forEach(x => { if (sifre.indexOf(x.sifra) >= 0) x.org_id = orgId; }); zgradiCenikMap();
-      _cenikOpen['org:' + orgId] = true;
-      toast('Povezano z ' + (ORGIME[orgId] || 'stranko') + ' (' + sklonArtiklov(sifre.length) + ')');
-      cenikRender();
-    }
-    wrap.querySelector('.cenik-org-cancel').addEventListener('click', e => { e.stopPropagation(); cenikRender(); });
-    inp.addEventListener('input', render);
-    render();
-  }
-  async function cenikOdvezi(orgId) {
-    const sifre = CENIK.filter(x => x.org_id === orgId).map(x => x.sifra);
-    if (!sifre.length) return;
-    const { error } = await sb.from('pricelist').update({ org_id: null }).in('sifra', sifre);
-    if (error) { toast(napakaBesedilo(error)); return; }
-    CENIK.forEach(x => { if (x.org_id === orgId) x.org_id = null; }); zgradiCenikMap();
-    toast('Povezava s stranko preklicana');
-    cenikRender();
-  }
-  async function risiKos() {
-    const box = $('cenikList'); if (!box) return;
-    box.innerHTML = NALAGANJE;
-    if ($('cenikPod')) $('cenikPod').textContent = 'Nedavno izbrisani';
-    const mejnik = new Date(Date.now() - 30 * 864e5).toISOString();
-    let orgsDel = [];
-    { const ro = await sb.from('orgs').select('id,name,legal_name,deleted_at').not('deleted_at', 'is', null).gte('deleted_at', mejnik).order('deleted_at', { ascending: false }); if (!ro.error) orgsDel = ro.data || []; }
-    const ra = await sb.from('pricelist').select('sifra,koda,naziv,em,cena1,deleted_at').not('deleted_at', 'is', null).gte('deleted_at', mejnik).order('deleted_at', { ascending: false });
-    const arr = ra.error ? [] : (ra.data || []);
-    let html = '<div class="cgrp-bar"><button type="button" class="cgrp-btn ghost" id="kosNazaj">' + IKO_T_NAZAJ + 'Nazaj na cenik</button></div>';
-    if (orgsDel.length) {
-      html += '<h3 class="sec-h" style="margin:6px 0 8px">Izbrisane stranke</h3><div class="cenik" style="margin-bottom:18px">' + orgsDel.map(function (o) {
-        return '<div class="cenik-row"><div class="cenik-nm">' + escape_(o.name) + '</div>' +
-          '<div class="cenik-meta">' + escape_(o.legal_name || '') + ' · izbrisana ' + datumcas(o.deleted_at) + '</div>' +
-          '<div class="cenik-cena"><button type="button" class="btn-mini cenik-restore" data-restoreorg="' + o.id + '">Obnovi</button></div></div>';
-      }).join('') + '</div>';
-    }
-    html += '<h3 class="sec-h" style="margin:6px 0 8px">Izbrisani artikli</h3>';
-    if (ra.error) html += '<div class="msg bad show">Napaka: ' + escape_(ra.error.message) + '</div>';
-    else if (!arr.length) html += '<div class="empty"><h3>Ni brisanih artiklov</h3></div>';
-    else html += '<div class="cenik">' + arr.map(function (x) {
-      return '<div class="cenik-row"><div class="cenik-nm">' + escape_(x.naziv) + '</div>' +
-        '<div class="cenik-meta">' + (x.koda ? escape_(normId(x.koda)) + ' · ' : '') + 'izbrisan ' + datumcas(x.deleted_at) + '</div>' +
-        '<div class="cenik-cena"><span class="cenik-val">' + cenaFmt(x.cena1) + '</span><button type="button" class="btn-mini cenik-restore" data-restore="' + x.sifra + '">Obnovi</button></div></div>';
-    }).join('') + '</div>';
-    box.innerHTML = html;
-    var nz = document.getElementById('kosNazaj'); if (nz) nz.addEventListener('click', () => risiCeniki());
-    box.querySelectorAll('[data-restore]').forEach(bn => bn.addEventListener('click', () => cenikObnovi(parseInt(bn.dataset.restore, 10))));
-    box.querySelectorAll('[data-restoreorg]').forEach(bn => bn.addEventListener('click', () => cenikObnoviOrg(bn.dataset.restoreorg)));
-  }
-  async function cenikObnovi(s) {
-    const { error } = await sb.from('pricelist').update({ deleted_at: null }).eq('sifra', s);
-    if (error) { toast(napakaBesedilo(error)); return; }
-    toast('Artikel obnovljen'); CENIK = null; CENIKMAP = null;
-    risiKos();
-  }
-  async function cenikObnoviOrg(id) {
-    const { error } = await sb.from('orgs').update({ deleted_at: null }).eq('id', id);
-    if (error) { toast(napakaBesedilo(error)); return; }
-    await naloziOrge(); zgradiCenikMap();
-    toast('Stranka obnovljena'); risiKos();
-  }
-  async function uvoziCenik() {
-    const b = $('cenikUvoz'); if (!b) return;
-    b.disabled = true; b.textContent = 'Uvažam …';
-    try {
-      const r = await fetch('ceniki.json', { cache: 'no-cache' });
-      const j = await r.json();
-      const rows = (j.postavke || []).map(x => ({ sifra: x.s, koda: x.k, naziv: x.n, em: x.e, cena1: x.c1, cena2: x.c2 }));
-      for (let i = 0; i < rows.length; i += 200) {
-        const { error } = await sb.from('pricelist').upsert(rows.slice(i, i + 200), { onConflict: 'sifra', ignoreDuplicates: true });
-        if (error) throw error;
-      }
-      toast('Cenik uvožen (' + rows.length + ' artiklov)');
-      await risiCeniki();
-    } catch (e) {
-      toast('Uvoz ni uspel: ' + (e.message || e));
-    }
-    b.disabled = false; b.textContent = 'Uvozi cenik iz PDF-ja';
   }
 
   function risiNastavitve() {
@@ -8335,7 +8021,7 @@
     var panel = sec.querySelector('.menu-order-panel');
     if (!panel) {
       panel = document.createElement('div'); panel.className = 'panel menu-order-panel';
-      panel.innerHTML = '<h3 class="sec-h">Vrstni red menija</h3><ul class="menu-order-list"></ul><button type="button" class="btn btn-narrow btn-alt menu-order-reset">Ponastavi privzeti vrstni red</button>';
+      panel.innerHTML = '<h3 class="sec-h">Vrstni red menija</h3><ul class="menu-order-list"></ul><button type="button" class="btn btn-narrow btn-alt menu-order-reset">Povrni privzeti vrstni red</button>';
       sec.appendChild(panel);
       panel.querySelector('.menu-order-reset').addEventListener('click', function () {
         try { localStorage.removeItem('sc-menu-order'); } catch (e) {} shraniNastavitve();
@@ -8365,6 +8051,11 @@
   // Napaka iz baze/omrežja → kratek slovenski stavek za uporabnika. Slovenska sporočila iz baze
   // (prožilci: »Lastnih pravic ni mogoče spremeniti.«) ostanejo; tehnična podrobnost gre v konzolo,
   // lastniku pa še v oklepaj (prej je vsak videl npr. »duplicate key value violates …«).
+  // razdelka ni bilo mogoče naložiti: kaj je narobe in poskusi znova
+  function napakaZnova(box, e, ob) {
+    box.innerHTML = '<div class="empty"><h3>Nalaganje ni uspelo</h3><p class="u-sub">' + escape_(brezPike(napakaBesedilo(e))) + '</p><button type="button" class="cgrp-btn ghost" data-znova>Poskusi znova</button></div>';
+    box.querySelector('[data-znova]').addEventListener('click', ob);
+  }
   function napakaBesedilo(e) {
     var m = String((e && (e.message || e.error_description || e.details)) || e || '').trim();
     var k = String((e && e.code) || '');
@@ -8372,24 +8063,29 @@
     // naše sporočilo = slovensko (prožilec v bazi ali Error iz portala), brez tehničnih izrazov
     var slo = /[čšžČŠŽ]/.test(m) || /(^|\s)(ni|niso|je|za|na|se|lahko|najprej|nimate|nista)(\s|[.,]|$)/i.test(m);
     var nasa = m && slo && !teh.test(m) && /^[A-ZČŠŽ]/.test(m) && m.length < 160;
-    var t;
-    if (k === 'TIMEOUT') t = 'Ni odgovora. Preveri povezavo in poskusi znova.';
-    else if (/failed to fetch|networkerror|load failed|network request failed|timeout/i.test(m)) t = 'Ni povezave z internetom. Poskusi znova.';
-    else if (/jwt expired|invalid jwt|refresh token|not authenticated/i.test(m)) t = 'Seja je potekla. Odjavi se in prijavi znova.';
+    var t, jasno = false;
+    if (k === 'TIMEOUT' || k === '57014') { t = 'Strežnik se ne odziva.'; jasno = true; }   // 57014: baza je prekinila predolgo poizvedbo
+    else if (/failed to fetch|networkerror|load failed|network request failed|timeout/i.test(m)) { t = 'Ni povezave z internetom.'; jasno = true; }
+    else if (/jwt expired|invalid jwt|refresh token|not authenticated/i.test(m)) { t = 'Seja je potekla. Potrebna je nova prijava.'; jasno = true; }
     else if (k === '23505' || /duplicate key|already exists/i.test(m)) t = 'Tak vnos že obstaja.';
     else if (k === '23503' || /foreign key/i.test(m)) t = 'Vnos je povezan z drugimi podatki, zato tega ni mogoče narediti.';
     else if (k === '23514' || k === '23502' || /check constraint|null value/i.test(m)) t = 'Vpisani podatki niso popolni ali veljavni.';
-    else if (nasa) t = m;
-    else if (k === '42501' || /row-level security|permission denied/i.test(m)) t = 'Za to nimate dovoljenja.';
+    else if (nasa) t = m.replace(/ nimate /, ' ni ');   // »Za to nimate dovoljenja.« iz baze
+    else if (k === '42501' || /row-level security|permission denied/i.test(m)) t = 'Za to ni dovoljenja.';
     else t = 'Ni uspelo. Poskusi znova.';
     try { console.warn('[SmartClean] napaka:', e); } catch (_) {}
-    if (t !== m && m && JE_LASTNIK()) t += ' (' + m.slice(0, 120) + ')';
+    if (!jasno && t !== m && m && JE_LASTNIK()) t += ' (' + m.slice(0, 120) + ')';
     return t;
   }
   // toast(besedilo [, { besedilo, ob }]) — z dejanjem (npr. Natisni, Razveljavi) ostane dlje
-  function toast(t, akcija) {
+  // En stavek je povsod brez pike, dva s piko
+  function brezPike(t) {
     t = String(t == null ? '' : t);
-    if (/[^.]\.$/.test(t) && !/[.!?]\s+[A-ZČŠŽ]/.test(t.replace(/npr\.\s/g, 'npr '))) t = t.slice(0, -1);   // en stavek je povsod brez pike, dva s piko
+    return /[^.]\.$/.test(t) && !/[.!?]\s+[A-ZČŠŽ]/.test(t.replace(/npr\.\s/g, 'npr ')) ? t.slice(0, -1) : t;
+  }
+  function napakaKratko(e) { return brezPike(napakaBesedilo(e)); }   // za sporočila v obrazcih in praznih razdelkih
+  function toast(t, akcija) {
+    t = brezPike(t);
     if (!_toastEl) {
       _toastEl = document.createElement('div');
       _toastEl.className = 'sc-toast';
@@ -8405,23 +8101,32 @@
       b.addEventListener('click', function () { toastSkrij(); try { akcija.ob(); } catch (e) {} });
       _toastEl.appendChild(b);
     }
-    var akc = document.getElementById('rfAkc'), sc = $('sec-cipi'), r = akc && sc && !sc.classList.contains('hidden') ? akc.getBoundingClientRect() : null;
-    _toastEl.style.bottom = r && r.height && r.top < innerHeight ? Math.max(24, innerHeight - r.top + 12) + 'px' : '';   // Čipi: nad vrstico z gumbi
     _toastEl.classList.add('show');
-    clearTimeout(_toastEl._h);
+    clearTimeout(_toastEl._h); clearInterval(_toastEl._l); toastLega(); _toastEl._l = setInterval(toastLega, 250);
     _toastEl._h = setTimeout(toastSkrij, akcija ? 7000 : Math.max(2600, Math.min(7000, 1400 + t.length * 55)));   // daljše besedilo ostane toliko dlje
+  }
+  // obvestilo ne sme ležati na gumbih odprtega okna: dvigne se nadnje (nad majhno okno pri dnu v celoti)
+  function toastLega() {
+    var okna = document.querySelectorAll('.okno-back .okno,.sc-modal-back .sc-modal'), o = okna[okna.length - 1], nov = '';
+    if (o && o.getAnimations && o.getAnimations().length) return;   // okno še raste ali izginja
+    _toastEl.style.bottom = '';
+    var akc = o && [].filter.call(o.querySelectorAll('.obr-akc,.nl-akc,.sc-modal-acts'), function (a) { return a.getClientRects().length; }).pop();
+    if (akc) {
+      var r = akc.getBoundingClientRect(), vrh = o.getBoundingClientRect().top, dno = window.innerHeight - parseFloat(getComputedStyle(_toastEl).bottom);
+      if (r.top < dno && r.bottom > dno - _toastEl.offsetHeight) nov = Math.round(window.innerHeight - (vrh > _toastEl.offsetHeight + 80 ? vrh : r.top) + 10) + 'px';
+    }
+    _toastEl.style.bottom = nov;
   }
   // po izginotju brez gumba: skrit »Razveljavi« ne sme ostati pod prstom (npr. čez Potrdi)
   function toastSkrij() {
     if (!_toastEl) return;
-    var n = _toastEl._n; _toastEl.classList.remove('show');
+    var n = _toastEl._n; _toastEl.classList.remove('show'); clearInterval(_toastEl._l);
     setTimeout(function () { if (_toastEl._n !== n || _toastEl.classList.contains('show')) return; _toastEl.classList.remove('z-akcijo'); var b = _toastEl.querySelector('.sc-toast-akc'); if (b) b.remove(); }, 260);
   }
   // Dostopnost modalnih oken: ujemi fokus znotraj okna (Tab kroži) in ga ob
   // zaprtju vrni na element, ki je okno odprl (kot pri velikih ponudnikih).
-  var _modalPrevFocus = null;
   function _modalA11y(back) {
-    _modalPrevFocus = document.activeElement;
+    back._prejFokus = document.activeElement;   // na oknu, ne v eni spremenljivki: okna so lahko odprta drugo nad drugim
     var okno = back.querySelector('.sc-modal');
     var h = back.querySelector('h4');
     if (okno && h && h.textContent) {
@@ -8443,9 +8148,44 @@
     };
     back.addEventListener('keydown', back._trap);
   }
-  function _modalVrniFokus() {
-    try { if (_modalPrevFocus && _modalPrevFocus.focus) _modalPrevFocus.focus(); } catch (e) {}
-    _modalPrevFocus = null;
+  function _modalVrniFokus(back) {
+    var el = back._prejFokus; back._prejFokus = null;
+    try { if (el && el.focus && document.contains(el)) el.focus({ preventScroll: true }); } catch (e) {}
+  }
+  // Je to okno vrhnje? Esc in Enter veljata samo zanj, ne tudi za okna pod njim.
+  function modalVrhnji(back) { var vsa = document.querySelectorAll('.sc-modal-back.show'); return vsa[vsa.length - 1] === back; }
+  // Okno z obrazcem ali seznamom: naslov in × zgoraj, gumbi spodaj, vmes pomik; na telefonu čez cel zaslon, kot okna s kartic.
+  // back = .sc-modal-back z .sc-modal > h4, vsebina, .sc-modal-acts. ×, Esc, klik zraven in [data-no] pokličejo back._koncaj
+  // (privzeto zapre; npr. modalVaruj najprej vpraša). Vrne funkcijo, ki okno zapre.
+  var _obrazci = [];   // odprta okna z obrazci (zgornje je zadnje): tipkovnica na telefonu gre za njimi
+  function obrazecOkno(back, obZaprtju) {
+    var m = back.querySelector('.sc-modal'), h = m.querySelector('h4'), pod = m.querySelector('.obr-pod'), glava = document.createElement('div'), telo = document.createElement('div'), done = false;
+    m.classList.add('obr'); m.tabIndex = -1; glava.className = 'obr-glava'; telo.className = 'obr-telo';
+    glava.innerHTML = '<button type="button" class="doc-x okno-x" aria-label="Zapri" title="Zapri">' + IKO_ZAPRI + '</button>';
+    m.insertBefore(glava, m.firstChild); glava.insertBefore(h, glava.firstChild); if (pod) h.after(pod);
+    while (glava.nextSibling) telo.appendChild(glava.nextSibling);
+    m.appendChild(telo);
+    var o = { back: back, panel: m, telo: telo, morf: true, vvPoln: window.visualViewport ? window.visualViewport.height : 0, sy: window.scrollY };
+    function zapri() {
+      if (done) return; done = o.zapiram = true; _obrazci = _obrazci.filter(function (x) { return x !== o; });
+      back.classList.remove('obr-cel', 'show'); document.removeEventListener('keydown', tipka, true);
+      setTimeout(function () { back.remove(); }, 320); _modalVrniFokus(back); if (obZaprtju) obZaprtju();
+    }
+    function tipka(e) { if (e.key !== 'Escape' || !modalVrhnji(back)) return; e.preventDefault(); e.stopPropagation(); back._koncaj(); }
+    back._koncaj = zapri;
+    glava.querySelector('.okno-x').addEventListener('click', function () { back._koncaj(); });
+    telo.querySelectorAll('[data-no]').forEach(function (b) { b.addEventListener('click', function () { back._koncaj(); }); });
+    // klik ob oknu zapre; ne pa, če se je izbira besedila začela v oknu in končala zunaj
+    var zunaj = false;
+    back.addEventListener('mousedown', function (e) { zunaj = e.target === back; });
+    back.addEventListener('click', function (e) { if (e.target === back && zunaj) back._koncaj(); zunaj = false; });
+    document.addEventListener('keydown', tipka, true);
+    document.body.appendChild(back); _modalA11y(back); _obrazci.push(o);
+    void back.offsetWidth; back.classList.add('show');
+    // odprto: na telefonu polno ozadje v barvi strani (Safari po njem pobarva pasova zgoraj in spodaj)
+    setTimeout(function () { o.morf = false; if (done) return; back.classList.add('obr-cel'); oknoVidno(); }, 460);
+    try { m.focus({ preventScroll: true }); } catch (e) {}
+    return zapri;
   }
   // Potrditveno okno V PORTALU (namesto brskalnikovega confirm). Vrne Promise<boolean>.
   function potrdiModal(opts) {
@@ -8456,19 +8196,19 @@
       back.className = 'sc-modal-back';
       back.innerHTML = '<div class="sc-modal" role="dialog" aria-modal="true"><h4></h4><p></p><div class="sc-modal-acts"><button type="button" class="sc-modal-btn ghost" data-no></button><button type="button" class="sc-modal-btn ' + (danger ? 'danger' : 'primary') + '" data-yes></button></div></div>';
       back.querySelector('h4').textContent = opts.naslov || 'Potrditev';
-      back.querySelector('p').textContent = opts.sporocilo || '';
+      back.querySelector('p').textContent = brezPike(opts.sporocilo);
       back.querySelector('[data-no]').textContent = opts.preklici || 'Prekliči';
       back.querySelector('[data-yes]').textContent = opts.potrdi || 'Potrdi';
       document.body.appendChild(back);
       _modalA11y(back);
       requestAnimationFrame(function () { back.classList.add('show'); });
       var done = false;
-      function zapri(val) { if (done) return; done = true; back.classList.remove('show'); document.removeEventListener('keydown', onKey); setTimeout(function () { if (back.parentNode) back.parentNode.removeChild(back); }, 180); _modalVrniFokus(); resolve(val); }
-      function onKey(e) { if (e.key === 'Escape') zapri(false); else if (e.key === 'Enter') zapri(true); }
+      function zapri(val) { if (done) return; done = true; back.classList.remove('show'); document.removeEventListener('keydown', onKey, true); setTimeout(function () { if (back.parentNode) back.parentNode.removeChild(back); }, 180); _modalVrniFokus(back); resolve(val); }
+      function onKey(e) { if (!modalVrhnji(back) || e.repeat) return; if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); zapri(false); } else if (e.key === 'Enter' && e.target.tagName !== 'BUTTON') zapri(true); }   // Enter na »Prekliči« prekliče
       back.querySelector('[data-no]').addEventListener('click', function (e) { e.stopPropagation(); zapri(false); });
       back.querySelector('[data-yes]').addEventListener('click', function (e) { e.stopPropagation(); zapri(true); });
       back.addEventListener('click', function (e) { if (e.target === back) zapri(false); });
-      document.addEventListener('keydown', onKey);
+      document.addEventListener('keydown', onKey, true);
       var yb = back.querySelector('[data-yes]'); if (yb) yb.focus();
     });
   }
@@ -8476,6 +8216,7 @@
   // Okno z vnosi: klik zraven ali Esc ga ne zapre, če je kaj spremenjeno (kot okna z oknoKoncaj)
   function modalVaruj(back, zapri) {
     var stanje = function () { return [].map.call(back.querySelectorAll('input,select,textarea'), function (x) { return x.type === 'file' ? x.files.length : x.type === 'checkbox' ? x.checked : x.value; }).join('\u0001'); }, zac = stanje(), vprasa = false;
+    (back.closest ? back.closest('.sc-modal-back') || back : back)._neshranjeno = function () { return stanje() !== zac; };
     return async function () {
       if (vprasa) return;
       if (stanje() !== zac) { vprasa = true; var ok = await potrdiModal({ naslov: 'Zavrzi spremembe?', potrdi: 'Zavrzi', preklici: 'Nazaj', nevarno: true }); vprasa = false; if (!ok) return; }
@@ -8503,12 +8244,13 @@
       _modalA11y(back);
       requestAnimationFrame(function () { back.classList.add('show'); });
       var done = false;
-      function zapri(val) { if (done) return; done = true; back.classList.remove('show'); document.removeEventListener('keydown', onKey); setTimeout(function () { if (back.parentNode) back.parentNode.removeChild(back); }, 180); _modalVrniFokus(); resolve(val); }
-      function onKey(e) { if (e.key === 'Escape') zapri(null); else if (e.key === 'Enter' && e.target.tagName !== 'BUTTON') { e.preventDefault(); potrdi(); } }
+      function zapri(val) { if (done) return; done = true; back.classList.remove('show'); document.removeEventListener('keydown', onKey, true); setTimeout(function () { if (back.parentNode) back.parentNode.removeChild(back); }, 180); _modalVrniFokus(back); resolve(val); }
+      var koncaj = modalVaruj(back, function () { zapri(null); });   // klik zraven ali Esc ne zavrže vpisanega besedila
+      function onKey(e) { if (!modalVrhnji(back)) return; if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); koncaj(); } else if (e.key === 'Enter' && e.target.tagName !== 'BUTTON') { e.preventDefault(); if (!e.repeat) potrdi(); } }
       back.querySelector('[data-no]').addEventListener('click', function (e) { e.stopPropagation(); zapri(null); });
       back.querySelector('[data-yes]').addEventListener('click', function (e) { e.stopPropagation(); potrdi(); });
-      back.addEventListener('click', function (e) { if (e.target === back) zapri(null); });
-      document.addEventListener('keydown', onKey);
+      back.addEventListener('click', function (e) { if (e.target === back) koncaj(); });
+      document.addEventListener('keydown', onKey, true);
       setTimeout(function () { inp.focus(); inp.select(); }, 60);
     });
   }
@@ -8523,7 +8265,10 @@
     el.textContent = m ? m[1] : (besedilo || '');
     if (m) el.insertAdjacentHTML('beforeend', '<svg class="cs-smer" role="img" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round" aria-label="' + (m[2] === '↓' ? 'padajoče' : 'naraščajoče') + '">' + CS_SMER[m[2]] + '</svg>');
   }
-  function iskKljuc(t) { return String(t || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, ''); }   // »cistilni« najde »Čistilni«
+  function iskKljuc(t) { return String(t || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/g, 'd'); }   // »cistilni« najde »Čistilni«
+  // Iskalna polja: vse vpisane besede, v poljubnem vrstnem redu (»slon 1800« najde list 1800/2026 Hotela Slon)
+  function iskBesede(v) { return iskKljuc(v).split(/\s+/).filter(Boolean); }
+  function iskUjema(besede, t) { if (!besede.length) return true; var k = iskKljuc(t); return besede.every(function (b) { return k.indexOf(b) >= 0; }); }
   function olepsajSelect(sel) {
     try {
       if (!sel || sel._cs || sel.multiple || sel.dataset.noCs === '1') return;
@@ -8570,7 +8315,7 @@
           isci.setAttribute('aria-label', 'Išči'); isci.autocomplete = 'off'; isci.spellcheck = false; isci.setAttribute('autocapitalize', 'off'); isci.enterKeyHint = 'done';
           ['input', 'change', 'keyup'].forEach(function (t) { isci.addEventListener(t, function (e) { e.stopPropagation(); }); });   // obrazec okoli izbirnika iskanja ne sme šteti za vnos
           isci.addEventListener('input', function () {
-            var q = iskKljuc(isci.value).split(' ').filter(Boolean), prva = null;
+            var q = iskBesede(isci.value), prva = null;
             [].forEach.call(panel.querySelectorAll('.cs-opt'), function (it) {
               it.hidden = !!q.length && (!sel.options[it.dataset.i].value || !q.every(function (b) { return it._k.indexOf(b) >= 0; }));
               if (!it.hidden && !prva && !it.classList.contains('dis')) prva = it;
@@ -8598,6 +8343,10 @@
       var dis = function () { trig.disabled = sel.disabled; wrap.classList.toggle('cs-dis', sel.disabled); if (sel.disabled) zapri(); };
       dis(); try { new MutationObserver(dis).observe(sel, { attributes: true, attributeFilter: ['disabled'] }); } catch (e) {}
       sel.addEventListener('change', syncVal);
+      try {   // vrednost, nastavljena iz kode, osveži tudi napis
+        var op = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value');
+        Object.defineProperty(sel, 'value', { configurable: true, get: function () { return op.get.call(sel); }, set: function (v) { op.set.call(sel, v); syncVal(); } });
+      } catch (e) {}
       try { var mo = new MutationObserver(syncVal); mo.observe(sel, { childList: true, attributes: true, attributeFilter: ['value'] }); } catch (e) {}
     } catch (e) {}
   }
@@ -8636,26 +8385,27 @@
   }
   function render() {
     var _sy = window.scrollY;
-    const q = $('search').value.trim().toLowerCase();
+    _strVKosu = false;
+    const q = iskBesede($('search').value);
     const kgm = kgPoStrankiMesec();
     // razvrstitev strank (skupna nastavitev; velja tudi za Cenik) — po prometu ali abecedno
     const ss = $('strankeSort'); if (ss) ss.value = custOrderMode();
     { const kp = $('strKosPov'); if (kp) kp.classList.toggle('hidden', !OSEBJE || !sme('stranke', 'w')); }
-    let list = q ? ORGSEZNAM.filter(o => (o.name + ' ' + (o.legal_name || '')).toLowerCase().includes(q)) : ORGSEZNAM.slice();
+    let list = q.length ? ORGSEZNAM.filter(o => iskUjema(q, o.name + ' ' + (o.legal_name || ''))) : ORGSEZNAM.slice();
     list = razvrstiStranke(list, custOrderMode(), kgm);
     const skupajKg = ORGSEZNAM.reduce((s, o) => s + (kgm[o.id] || 0), 0);
-    $('count').textContent = ORGSEZNAM.length + ' strank · ' + fmtKg(skupajKg) + ' opranega ta mesec';
+    $('count').textContent = sklonStrank(ORGSEZNAM.length) + ' · ' + fmtKg(skupajKg) + ' opranega ta mesec';
     if (!list.length) {
-      $('content').innerHTML = '<div class="rows"><div class="empty"><h3>Nič se ne ujema</h3></div></div>';
+      $('content').innerHTML = '<div class="rows"><div class="empty"><h3>Ni zadetkov</h3></div></div>';
       oknoPoIzrisu();
       return;
     }
     const naj = Math.max(...ORGSEZNAM.map(o => kgm[o.id] || 0), 1);
     $('content').innerHTML = '<div class="str-stolpci"><span>' + sklonStrank(list.length) + '</span><span class="ss-cen">Cenik</span><span class="ss-pct">Delež</span><span class="ss-num">Teža, ' + new Date().toLocaleDateString('sl-SI', { month: 'long' }) + '</span></div><div class="rows">' + list.map((o, i) => {
       const kg = kgm[o.id] || 0;
-      const _cen = cenikStrankeIme(o.id);
+      const _cen = cenikStrankeIme(o.id), _naz = lepNaziv(o.legal_name || '');
       return `<div class="lcell"><button class="row" type="button" data-id="${o.id}" data-i="${i}" style="${naslovnica(null, o.id)}" aria-expanded="false">
-      <span><span class="row-name"><span class="row-nm">${escape_(o.name)}</span></span><br><span class="row-legal" title="${escape_(o.legal_name || '')}">${escape_(lepNaziv(o.legal_name || o.name))}</span><span class="row-cenik" data-cenik-org="${o.id}"${_cen ? '' : ' hidden'}>${escape_(_cen)}</span></span>
+      <span><span class="row-name"><span class="row-nm">${escape_(o.name)}</span></span><br><span class="row-legal" title="${escape_(o.legal_name || '')}">${_naz.toLowerCase() === String(o.name || '').trim().toLowerCase() ? '' : escape_(_naz)}</span><span class="row-cenik" data-cenik-org="${o.id}"${_cen ? '' : ' hidden'}>${escape_(_cen)}</span></span>
       <span class="row-pct">${kg ? (Math.round(kg / skupajKg * 1000) / 10).toLocaleString('sl-SI') + '\u00a0%' : ''}</span>
       <span class="num${kg ? '' : ' nic'}">${fmtKg(kg)}</span>
       <span class="chev" aria-hidden="true">›</span>
@@ -8697,7 +8447,9 @@
       if (!btn.isConnected || _okno) return;   // vmes izrisano na novo ali že odprto
     }
     box._kartica = btn;
-    oknoOdpri(btn, box, () => document.querySelector('#content .row[data-id="' + String(id).replace(/"/g, '\\"') + '"]'));
+    oknoOdpri(btn, box, () => document.querySelector('#content .row[data-id="' + String(id).replace(/"/g, '\\"') + '"]'), {
+      obZaprtju: () => { if (box.querySelector('[data-e-naziv]')) { delete box.dataset.loaded; box.innerHTML = ''; } }   // zaprto med urejanjem: naslednjič spet podatki
+    });
   }
   // Ko se miška za trenutek ustavi nad kartico, začni nalagati artikle — do klika so
   // navadno že pripravljeni. Zamik, da prelet čez mrežo ne sproži desetin poizvedb.
@@ -8715,16 +8467,9 @@
     if (!box.dataset.loaded) box.innerHTML = NALAGANJE;
     const org = ORGSEZNAM.find(o => o.id === orgId) || {};
     await nalozicenik();
-    let arts;
-    const r = await sb.from('articles').select('id,name,cena_sifra,aktiven,teza,viden_app').eq('org_id', orgId).order('sort_order');
-    if (r.error) {
-      const r1b = await sb.from('articles').select('id,name,cena_sifra').eq('org_id', orgId).order('sort_order');
-      if (r1b.error) {
-        const r2 = await sb.from('articles').select('id,name').eq('org_id', orgId).order('sort_order');
-        if (r2.error) { box.innerHTML = '<p class="meta">Napaka: ' + escape_(r2.error.message) + '</p>'; return; }
-        arts = r2.data || [];
-      } else arts = r1b.data || [];
-    } else arts = r.data || [];
+    const r = await sb.from('articles').select('id,org_id,name,cena_sifra,sort_order,teza,aktiven,viden_app').eq('org_id', orgId).eq('aktiven', true).order('sort_order').order('id');
+    if (r.error) { if (!box.dataset.loaded) box.innerHTML = '<p class="meta">' + escape_(napakaBesedilo(r.error)) + '</p>'; else toast(napakaBesedilo(r.error)); return; }
+    const arts = r.data || [];
     // isti vrstni red kot v Ceniku: razvrsti po sort_order povezane cene (pricelist)
     arts.sort(function (a, b) {
       var pa = (a.cena_sifra != null && CENIKMAP && CENIKMAP[a.cena_sifra]) ? CENIKMAP[a.cena_sifra].sort_order : null;
@@ -8736,17 +8481,18 @@
     });
     // Skupno število opranih kosov posameznega artikla (vseh časov) — prek RPC; znesek tega meseca in odprte reklamacije za povezave.
     var kosMap = {}, danes = danes10(), ta = { od: danes.slice(0, 8) + '01', doo: danes };
-    var dod = await Promise.all([sb.rpc('stranka_kosi', { p_org: orgId }), JE_SUPER() ? fakZberi(ta.od, ta.doo, [orgId]) : null,
+    var dod = await Promise.all([sb.rpc('stranka_kosi', { p_org: orgId }), arhSmeCene() ? fakZberi(ta.od, ta.doo, [orgId]) : null,
       sme('reklamacije', 'r') ? sb.from('reklamacije').select('id').eq('org_id', orgId).eq('stanje', 'odprta').is('deleted_at', null) : null]
       .map(function (p) { return Promise.resolve(p).then(null, function () { return null; }); }));
     if (dod[0] && !dod[0].error) (dod[0].data || []).forEach(function (x) { kosMap[x.article_id] = Number(x.kosov) || 0; });
-    var povez = [], nListov = LISTI.filter(function (l) { return l.org_id === orgId; }).length, fg = dod[1] && dod[1].skupine && dod[1].skupine[0], nRekl = ((dod[2] && dod[2].data) || []).length;
+    var mesecIme = new Date().toLocaleDateString('sl-SI', { month: 'long' }), kgZdaj = kgPoStrankiMesec()[orgId];
+    var povez = kgZdaj ? [['', 'Teža, ' + mesecIme, fmtKg(kgZdaj)]] : [], nListov = LISTI.filter(function (l) { return l.org_id === orgId; }).length, fg = dod[1] && dod[1].skupine && dod[1].skupine[0], nRekl = ((dod[2] && dod[2].data) || []).length;
     if (OSEBJE && nListov) povez.push(['listi', 'Spremni listi', LISTI_DELNI ? '' : stevilo(nListov)]);
-    if (fg && fg.bruto) povez.push(['fak', 'Faktura za ' + new Date().toLocaleDateString('sl-SI', { month: 'long' }), cenaFmt(fg.bruto) + ' z DDV']);
+    if (fg && fg.bruto) povez.push(['fak', 'Faktura, ' + mesecIme, cenaFmt(fg.bruto) + ' z DDV']);
     if (nRekl) povez.push(['rekl', 'Odprte reklamacije', stevilo(nRekl)]);
-    const meta = [org.vat_id ? 'Davčna številka <b>' + escape_(org.vat_id) + '</b>' : 'Brez davčne številke', org.address ? escape_(org.address) : 'Brez naslova'].join(' · ');
+    const meta = [org.address ? escape_(org.address) : '', org.vat_id ? 'Davčna številka <b>' + escape_(org.vat_id) + '</b>' : ''].filter(Boolean).map(function (v) { return '<span>' + v + '</span>'; }).join('');
     let html = '<div class="str-glava"><p class="meta">' + meta + '</p>' + (OSEBJE ? '<button type="button" class="btn btn-alt str-edit" aria-label="Uredi podatke stranke">Uredi</button>' : '') + '</div>' +
-      (povez.length ? '<div class="str-pov">' + povez.map(function (v) { return '<button type="button" class="str-pov-v" data-str-pov="' + v[0] + '"><span>' + v[1] + '</span><b>' + v[2] + '</b><span class="chev" aria-hidden="true">›</span></button>'; }).join('') + '</div>' : '');
+      (povez.length ? '<div class="str-pov">' + povez.map(function (v) { return v[0] ? '<button type="button" class="str-pov-v" data-str-pov="' + v[0] + '"><span>' + v[1] + '</span><b>' + v[2] + '</b><span class="chev" aria-hidden="true">›</span></button>' : '<div class="str-pov-v"><span>' + v[1] + '</span><b>' + v[2] + '</b><span class="chev" aria-hidden="true">›</span></div>'; }).join('') + '</div>' : '');
     function cenaOznaka(a) {
       const c = cenaZaArtikel(a.cena_sifra);
       if (c != null) return '<span class="art-cena on" title="' + escape_((CENIKMAP[a.cena_sifra] && CENIKMAP[a.cena_sifra].naziv) || '') + '">' + cenaFmt(c) + '</span>';
@@ -8756,19 +8502,17 @@
       const k = (a.cena_sifra != null && CENIKMAP[a.cena_sifra]) ? CENIKMAP[a.cena_sifra].koda : null;
       return k ? '<span class="art-id">' + escape_(normId(k)) + '</span>' : '<span class="art-id art-id-none">brez šifre</span>';
     }
-    var _na = arts.length;
-    var _besed = _na === 1 ? 'artikel' : (_na === 2 ? 'artikla' : ((_na === 3 || _na === 4) ? 'artikli' : 'artiklov'));
     // seznam artiklov z urejanjem teže (teža je NA ARTIKLU — pri vsaki stranki svoja)
     function tezaOznaka(a, idx) {
       if (OSEBJE) {
-        var tv = (a.teza != null && a.teza !== '') ? String(a.teza).replace('.', ',') : '';
+        var tv = tezaVnos(a.teza);
         return '<span class="str-art-teza"><input type="text" inputmode="decimal" class="str-teza-in" data-idx="' + idx + '" value="' + escape_(tv) + '" placeholder="0,00" aria-label="Teža na kos v kg: ' + escape_(a.name || '') + '"></span>';
       }
-      return '<span class="str-art-teza u-sub">' + (a.teza != null && a.teza !== '' ? fmtTeza(a.teza) : '—') + '</span>';
+      return '<span class="str-art-teza u-sub">' + (a.teza != null && a.teza !== '' ? fmtTeza(a.teza) : '') + '</span>';
     }
     function kosovOznaka(a) {
       var n = kosMap[a.id] || 0;
-      return '<span class="str-art-kos">' + (n ? stevilo(n) + '<span class="kos-b"> ' + sklonKosov(n).split(' ').pop() + '</span>' : '') + '</span>';
+      return '<span class="str-art-kos">' + (n ? '<span class="kos-b">oprano </span>' + stevilo(n) : '') + '</span>';
     }
     function appOznaka(a, idx) {
       var on = a.viden_app !== false;
@@ -8779,30 +8523,31 @@
       return '<div class="str-art">' + idOznaka(a) + '<span class="str-art-nm">' + escape_(a.name || '') + '</span>' + kosovOznaka(a) + tezaOznaka(a, i) + appOznaka(a, i) + '</div>';
     }).join('');
     var _imaKos = Object.keys(kosMap).length > 0;
-    html += '<div class="str-arts' + (_imaKos ? '' : ' brez-kos') + '">' + (arts.length ? '<div class="str-art str-art-h"><span class="str-art-nm">' + _na + ' ' + _besed + '</span><span class="str-art-kos">' + (_imaKos ? 'Oprano' : '') + '</span><span class="str-art-teza">Teža (kg)</span><span class="str-art-app">V aplikaciji</span></div>' + artRows : '<p class="meta">Brez artiklov v ceniku.</p>') + '</div>';
+    html += '<div class="str-arts' + (_imaKos ? '' : ' brez-kos') + '">' + (arts.length ? '<div class="str-art str-art-h"><span class="str-art-nm">' + sklonArtiklov(arts.length) + '</span><span class="str-art-kos">' + (_imaKos ? 'Oprano' : '') + '</span><span class="str-art-teza">Teža (kg)</span><span class="str-art-app">V aplikaciji</span></div>' + artRows : '<p class="meta">Brez artiklov v ceniku</p>') + '</div>';
     if (OSEBJE) html += `<p class="art-cenik-hint"><button type="button" class="art-to-cenik" data-org="${orgId}">Uredi v Ceniku ›</button></p>`;
     if (OSEBJE) html += '<div class="str-rfid"></div>';
     box.innerHTML = html;
     if (OSEBJE) rfStrankaBlok(box.querySelector('.str-rfid'), orgId);
     if (OSEBJE) {
-      { const eb = box.querySelector('.str-edit'); if (eb) eb.addEventListener('click', e => { e.stopPropagation(); urediStranko(box, orgId); }); }
+      { const eb = box.querySelector('.str-edit'); if (eb) eb.addEventListener('click', e => { e.stopPropagation(); urediStranko(box, orgId, eb); }); }
       box.querySelectorAll('[data-str-pov]').forEach(function (b) { b.addEventListener('click', function (e) {
         e.stopPropagation(); var kam = b.dataset.strPov;
         if (kam === 'listi') arhivZa(orgId);
         else if (kam === 'rekl') { try { localStorage.setItem('sc-rekl-filter', 'odprte'); } catch (e2) {} pojdi('reklamacije'); $('reklFilter').value = 'odprte'; $('reklIsci').value = org.name || ''; reklRisi(); }
-        else { oknoZapri(true); $('fakOd').value = ta.od; $('fakDo').value = ta.doo; if ($('fakOrg').options.length <= 1) risiFakture(); $('fakOrg').value = orgId; $('fakOrg').dispatchEvent(new Event('change')); pojdi('fakture'); }
+        else { oknoZapri(true); $('fakOd').value = ta.od; $('fakDo').value = ta.doo; strankeFilter('fakOrg').value = orgId; $('fakOrg').dispatchEvent(new Event('change')); pojdi('fakture'); }
       }); });
       { const cl = box.querySelector('.art-to-cenik'); if (cl) cl.addEventListener('click', e => { e.stopPropagation(); var pre = strankaSkupina(orgId); _artOpen = {}; if (pre) _artOpen[pre] = true; pojdi('artikli'); }); }
       box.querySelectorAll('.str-teza-in').forEach(function (inp) {
         inp.addEventListener('click', function (e) { e.stopPropagation(); });
         inp.addEventListener('change', async function () {
           var a = arts[+inp.dataset.idx]; if (!a) return;
-          var raw = inp.value.trim().replace(',', '.');
-          var teza = raw === '' ? null : parseFloat(raw);
-          if (teza != null && (isNaN(teza) || teza < 0)) { toast('Neveljavna teža.'); return; }
+          var teza = vnosStevilo(inp.value), prej = tezaVnos(a.teza);
+          if (teza != null && isNaN(teza)) { toast('Neveljavna teža.'); inp.value = prej; return; }
           var e1 = (await sb.from('articles').update({ teza: teza }).eq('id', a.id)).error;
-          if (e1) { toast(napakaBesedilo(e1)); return; }
-          a.teza = teza;
+          if (e1) { toast(napakaBesedilo(e1)); inp.value = prej; return; }
+          a.teza = teza; inp.value = tezaVnos(teza);
+          (CLANI_VSI || []).forEach(function (x) { if (x.id === a.id) x.teza = teza; });
+          zivListi();   // baza je preračunala težo na vseh listih stranke
           logDodaj('Artikli', 'Urejeno', 'Teža »' + (a.name || '') + '« · ' + (teza != null ? tezaFmt(teza) : '—'));
           toast('Teža shranjena.');
         });
@@ -8815,7 +8560,8 @@
           var e1 = (await sb.from('articles').update({ viden_app: val }).eq('id', a.id)).error;
           if (e1) { toast(napakaBesedilo(e1)); chk.checked = !val; return; }
           a.viden_app = val;
-          logDodaj('Artikli', 'Urejeno', (val ? 'Viden v app' : 'Skrit v app') + ' · »' + (a.name || '') + '«');
+          (CLANI_VSI || []).forEach(function (x) { if (x.id === a.id) x.viden_app = val; });
+          logDodaj('Artikli', 'Urejeno', (val ? 'Viden v aplikaciji' : 'Skrit v aplikaciji') + ' · »' + (a.name || '') + '«');
           toast(val ? 'Artikel viden v aplikaciji.' : 'Artikel skrit v aplikaciji.');
         });
       });
@@ -8824,10 +8570,7 @@
     try {
       var _row = box._kartica || box.previousElementSibling;
       if (_row && _row.classList && _row.classList.contains('row')) {
-        var _priced = arts.filter(function (a) { return a.cena_sifra != null; });
-        var _spl = _priced.length > 0 && _priced.every(function (a) { var p = CENIKMAP[a.cena_sifra]; return p && jeSc(p.koda); });
-        void _spl;
-        if (CLANI) { CLANI = CLANI.filter(function (a) { return a.org_id !== orgId; }).concat(arts.map(function (a) { return { id: a.id, org_id: orgId, name: a.name, cena_sifra: a.cena_sifra, sort_order: a.sort_order }; })); }
+        if (CLANI) { CLANI_VSI = CLANI_VSI.filter(function (a) { return a.org_id !== orgId || a.aktiven === false; }).concat(arts); CLANI = CLANI_VSI.filter(function (a) { return a.aktiven !== false; }); }
         var _cn = _row.querySelector('.row-cenik'); if (_cn) { var _t = cenikStrankeIme(orgId); _cn.textContent = _t; _cn.hidden = !_t; }
         if (_okno && _okno.vsebina === box) oknoGlava();
       }
@@ -8835,198 +8578,22 @@
     box.dataset.loaded = '1';
     if (!brezPomika) requestAnimationFrame(function () { window.scrollTo(0, _sy); });
   }
-  // Dodaj OBSTOJEČ artikel (deljeni katalog) tej stranki — v razdelku Stranke.
-  async function dodajObstojecStranka(orgId, box) {
-    await nalozicenik();
-    const host = box.querySelector('.art-exist-box'); if (!host) return;
-    if (host.dataset.open) { host.innerHTML = ''; host.removeAttribute('data-open'); return; }
-    host.dataset.open = '1';
-    var ex = {};
-    var r = await sb.from('articles').select('cena_sifra').eq('org_id', orgId);
-    if (!r.error) (r.data || []).forEach(function (a) { if (a.cena_sifra != null) ex[a.cena_sifra] = true; });
-    (CENIK || []).forEach(function (x) { if (x.org_id === orgId) ex[x.sifra] = true; });
-    host.innerHTML = '<div class="cenik-pick" style="border:1px solid var(--line);border-radius:12px;margin-top:10px"><input type="text" class="cenik-pick-in" placeholder="Iskanje obstoječega artikla po ID ali nazivu …"><div class="cenik-pick-list"></div></div>';
-    var inp = host.querySelector('.cenik-pick-in'), listEl = host.querySelector('.cenik-pick-list');
-    inp.addEventListener('click', function (e) { e.stopPropagation(); }); inp.focus();
-    function render() {
-      var qq = inp.value.trim().toLowerCase(), seen = {}, prods = [];
-      (CENIK || []).forEach(function (x) { if (ex[x.sifra] || seen[x.sifra]) return; seen[x.sifra] = true; if (qq && !((x.naziv || '').toLowerCase().includes(qq) || normId(x.koda).toLowerCase().includes(qq))) return; prods.push(x); });
-      prods.sort(function (a, b) { return (a.naziv || '').localeCompare(b.naziv || '', 'sl'); }); prods = prods.slice(0, 80);
-      listEl.innerHTML = prods.length ? prods.map(function (x) { return '<button type="button" class="cenik-pick-item" data-s="' + x.sifra + '"><span class="pk-id">' + escape_(normId(x.koda) || '—') + '</span><span class="pk-nm">' + escape_(x.naziv || '') + '</span><b class="pk-c">' + cenaFmt(x.cena1) + '</b></button>'; }).join('') : '<p class="u-sub" style="padding:10px 4px">Ni artiklov za dodati.</p>';
-      listEl.querySelectorAll('.cenik-pick-item').forEach(function (b) { b.addEventListener('click', function (e) { e.stopPropagation(); izberi(parseInt(b.dataset.s, 10)); }); });
-    }
-    async function izberi(sif) {
-      var p = CENIKMAP[sif]; if (!p) return;
-      var mx = await sb.from('articles').select('sort_order').eq('org_id', orgId).order('sort_order', { ascending: false }).limit(1);
-      var so = ((mx.data && mx.data[0] && mx.data[0].sort_order) || 0) + 1;
-      var ins = await sb.from('articles').insert({ org_id: orgId, name: p.naziv || '', cena_sifra: sif, sort_order: so });
-      if (ins.error) { toast(napakaBesedilo(ins.error)); return; }
-      if (CLANI) CLANI.push({ org_id: orgId, name: p.naziv || '', cena_sifra: sif, sort_order: so });
-      toast('Artikel dodan stranki');
-      risiArtikleBox(box, orgId);
-    }
-    inp.addEventListener('input', render); render();
+  // Cenik stranke v obrazcu (nova in obstoječa): vsi ceniki z artikli in »Brez cenika«
+  const imeCenika = k => k === 'SC' ? 'Splošni cenik' : imeSkupine(k);
+  function cenikMoznosti(grupe, izbran, lasten) {
+    const kljuci = Object.keys(grupe).filter(k => k !== '—' && (grupe[k] || []).length)
+      .sort((a, b) => a === 'SC' ? -1 : b === 'SC' ? 1 : a.localeCompare(b, 'sl'));
+    return (lasten ? '<option value="*" selected>Lasten cenik</option>' : '') + kljuci.map(k => `<option value="${escape_(k)}"${k === izbran ? ' selected' : ''}>${escape_(imeCenika(k))} · ${escape_(sklonArtiklov(grupe[k].length))}</option>`).join('') +
+      `<option value=""${izbran === '' ? ' selected' : ''}>Brez cenika</option>`;
   }
-  async function shraniArtVrstniRed(ul) {
-    const lis = [].slice.call(ul.querySelectorAll('li'));
-    if (!lis.length) return;
-    // Zapiši vrstni red v pricelist.sort_order (skupni vir za Cenik in Stranke) + v articles.sort_order.
-    const artUpd = [], priceUpd = [];
-    lis.forEach((el, i) => {
-      if (el.dataset.artid) artUpd.push(sb.from('articles').update({ sort_order: i }).eq('id', el.dataset.artid));
-      const s = el.dataset.s ? parseInt(el.dataset.s, 10) : null;
-      if (s != null && !isNaN(s)) { priceUpd.push(sb.from('pricelist').update({ sort_order: i }).eq('sifra', s)); if (CENIKMAP && CENIKMAP[s]) CENIKMAP[s].sort_order = i; }
-    });
-    const res = await Promise.all(artUpd.concat(priceUpd));
-    if (res.some(r => r.error)) toast('Vrstni red ni v celoti shranjen.'); else toast('Vrstni red shranjen');
-  }
-  function poveziArtikel(btn, box, orgId) {
-    const li = btn.closest('li');
-    const artId = btn.dataset.art;
-    const curS = btn.dataset.s !== '' ? parseInt(btn.dataset.s, 10) : null;
-    const org = ORGSEZNAM.find(o => o.id === orgId) || {};
-    if (!CENIK || !CENIK.length) { toast('Cenik je prazen, najprej dodaj artikle v Cenik & artikli.'); return; }
-    li.innerHTML = '<div class="art-pick"><input type="text" class="art-pick-in" placeholder="Iskanje po ceniku …">' +
-      '<div class="art-pick-list"></div><div class="art-pick-acts">' +
-      (curS != null ? '<button type="button" class="art-pick-clear">Odveži</button>' : '') +
-      '<button type="button" class="art-pick-cancel">Prekliči</button></div></div>';
-    const inp = li.querySelector('.art-pick-in'), listEl = li.querySelector('.art-pick-list');
-    inp.addEventListener('click', e => e.stopPropagation());
-    inp.focus();
-    // artikli te stranke iz cenika (org_id) — »manj stvari«; iskanje pa gre čez cel cenik
-    const lastni = CENIK.filter(x => x.org_id === orgId);
-    const imaLastne = lastni.length > 0;
-    function render() {
-      const q = inp.value.trim().toLowerCase();
-      let items;
-      if (q) items = CENIK.filter(x => (x.naziv || '').toLowerCase().includes(q) || (x.koda || '').toLowerCase().includes(q) || String(x.sifra) === q);
-      else items = imaLastne ? lastni : CENIK;
-      items = items.slice(0, 60);
-      listEl.innerHTML = (items.length ? items.map(x => '<button type="button" class="art-pick-item' + (x.sifra === curS ? ' on' : '') + '" data-s="' + x.sifra + '"><span>' + escape_(x.naziv) + '</span><b>' + cenaFmt(x.cena1) + '</b></button>').join('') : '<p class="u-sub" style="padding:10px 4px">Ni zadetkov.</p>');
-      listEl.querySelectorAll('.art-pick-item').forEach(b => b.addEventListener('click', e => { e.stopPropagation(); izberi(parseInt(b.dataset.s, 10)); }));
-    }
-    async function izberi(sifra) {
-      const { error } = await sb.from('articles').update({ cena_sifra: sifra }).eq('id', artId);
-      if (error) { toast(napakaBesedilo(error)); return; }
-      toast('Cena povezana'); risiArtikleBox(box, orgId);
-    }
-    li.querySelector('.art-pick-cancel').addEventListener('click', e => { e.stopPropagation(); risiArtikleBox(box, orgId); });
-    const clr = li.querySelector('.art-pick-clear');
-    if (clr) clr.addEventListener('click', async e => { e.stopPropagation(); const { error } = await sb.from('articles').update({ cena_sifra: null }).eq('id', artId); if (error) { toast(napakaBesedilo(error)); return; } toast('Odvezano'); risiArtikleBox(box, orgId); });
-    inp.addEventListener('input', render);
-    render();
-  }
-  async function dodajArtikel(orgId, name, box, id) {
-    await nalozicenik();
-    id = normId(id);
-    if (id && idZaseden(id, null)) { toast('ID ' + id + ' je že v uporabi.'); return; }
-    // Ustvari tudi zapis v ceniku (pricelist), da je artikel viden v razdelku Ceniki, kjer se doda cena.
-    var novaSif = null;
-    if (CENIK) {
-      novaSif = await naslednjaSifra();
-      var sibs = CENIK.filter(function (x) { return x.org_id === orgId; });
-      var so = sibs.reduce(function (m, x) { return Math.max(m, x.sort_order != null ? x.sort_order : 0); }, 0) + 1;
-      var novaRec = { sifra: novaSif, koda: (id || ''), naziv: name, em: 'kos', cena1: 0, cena2: 0, org_id: orgId, sort_order: so };
-      var pe = await sb.from('pricelist').insert(novaRec);
-      if (pe.error) { novaSif = null; } // cenik brez razširitve (org_id) — nadaljuj le z artiklom
-      else { CENIK.push(novaRec); zgradiCenikMap(); }
-    }
-    const { data: maxd } = await sb.from('articles').select('sort_order').eq('org_id', orgId).order('sort_order', { ascending: false }).limit(1);
-    const nextOrder = ((maxd && maxd[0] && maxd[0].sort_order) || 0) + 1;
-    var artRec = { org_id: orgId, name, sort_order: nextOrder };
-    if (novaSif != null) artRec.cena_sifra = novaSif;
-    const { error } = await sb.from('articles').insert(artRec);
-    if (error) { toast(napakaBesedilo(error)); return; }
-    toast(novaSif != null ? 'Artikel dodan (viden tudi v Ceniku)' : 'Artikel dodan');
-    await risiArtikleBox(box, orgId);
-  }
-  // Vklop/izklop vidnosti artikla v aplikaciji (tablici). Ne briše — samo skrije.
-  async function preklopiArtikelViden(artId, on, box, orgId) {
-    const { error } = await sb.from('articles').update({ aktiven: on }).eq('id', artId);
-    if (error) { toast(/aktiven/.test(error.message || '') ? 'Najprej zaženi migracijo (stolpec »aktiven«).' : napakaBesedilo(error)); return; }
-    toast(on ? 'Artikel viden v aplikaciji' : 'Artikel skrit v aplikaciji');
-    await risiArtikleBox(box, orgId);
-  }
-  async function izbrisiArtikel(artId, box, orgId) {
-    var _li = box.querySelector('li[data-artid="' + artId + '"]');
-    var _nm = (_li && _li.querySelector('.art-nm')) ? _li.querySelector('.art-nm').textContent.trim() : '';
-    var _ok = await potrdiModal({ naslov: 'Odstrani artikel?', sporocilo: [_nm, ORGIME[orgId]].filter(Boolean).join(' · '), potrdi: 'Odstrani', nevarno: true });
-    if (!_ok) return;
-    // če je artikel povezan z lastno ceno te stranke, jo mehko izbriši tudi iz cenika
-    var sif = null;
-    const ad = await sb.from('articles').select('cena_sifra').eq('id', artId).maybeSingle();
-    if (ad && ad.data) sif = ad.data.cena_sifra;
-    const { error } = await sb.from('articles').delete().eq('id', artId);
-    if (error) { toast(napakaBesedilo(error)); return; }
-    if (sif != null && CENIKMAP && CENIKMAP[sif] && CENIKMAP[sif].org_id === orgId) {
-      await sb.from('pricelist').update({ deleted_at: new Date().toISOString() }).eq('sifra', sif);
-      if (CENIK) { CENIK = CENIK.filter(function (x) { return x.sifra !== sif; }); zgradiCenikMap(); }
-    }
-    toast('Artikel odstranjen');
-    await risiArtikleBox(box, orgId);
-  }
-  function preimenujArtikel(btn, box, orgId) {
-    const li = btn.closest('li');
-    const id = btn.dataset.art, cur = btn.dataset.nm || '';
-    const sif = li.dataset.s ? parseInt(li.dataset.s, 10) : null;
-    const curId = (sif != null && CENIKMAP && CENIKMAP[sif]) ? normId(CENIKMAP[sif].koda) : '';
-    li.innerHTML = '<div class="art-edit"><input type="text" class="art-ren-in" placeholder="Naziv artikla">' +
-      '<div class="art-edit-r"><input type="text" class="art-id-in" placeholder="ID (PV001)" maxlength="5">' +
-      '<button type="button" class="btn-mini art-ren-save">Shrani</button>' +
-      '<button type="button" class="art-del art-ren-cancel" title="Prekliči" aria-label="Prekliči">' + IKO_ZAPRI + '</button></div></div>';
-    const inp = li.querySelector('.art-ren-in'), idInp = li.querySelector('.art-id-in');
-    inp.value = cur; idInp.value = curId;
-    [inp, idInp].forEach(el => el.addEventListener('click', e => e.stopPropagation()));
-    inp.focus();
-    const konec = () => risiArtikleBox(box, orgId);
-    li.querySelector('.art-ren-cancel').addEventListener('click', e => { e.stopPropagation(); konec(); });
-    const shrani = async () => {
-      const nm = inp.value.trim(); const novId = normId(idInp.value);
-      if (!nm) { toast('Vpiši naziv.'); return; }
-      if (novId && !veljavenId(novId)) { toast('Šifra ima 2 črki in 3 številke, na primer PV001.'); idInp.focus(); return; }
-      if (novId && novId !== curId) { const z = idZaseden(novId, sif); if (z) { toast('ID ' + novId + ' že uporablja: ' + (z.naziv || '#' + z.sifra)); idInp.focus(); return; } }
-      if (nm !== cur) {
-        const e1 = (await sb.from('articles').update({ name: nm }).eq('id', id)).error;
-        if (e1) { toast(napakaBesedilo(e1)); return; }
-      }
-      if (sif != null && CENIKMAP && CENIKMAP[sif] && CENIKMAP[sif].org_id === orgId) {
-        // artikel že ima svoj zapis v ceniku → posodobi naziv + ID
-        const patch = {}; if (nm !== cur) patch.naziv = nm; if (novId !== curId) patch.koda = novId;
-        if (Object.keys(patch).length) {
-          const e2 = (await sb.from('pricelist').update(patch).eq('sifra', sif)).error;
-          if (e2) { toast(napakaBesedilo(e2)); return; }
-          if (patch.naziv != null) CENIKMAP[sif].naziv = patch.naziv;
-          if (patch.koda != null) CENIKMAP[sif].koda = patch.koda;
-        }
-      } else if (novId) {
-        // artikel še nima zapisa v ceniku → ustvari ga, da lahko nosi ID (in ceno)
-        await nalozicenik();
-        var sibs = (CENIK || []).filter(function (x) { return x.org_id === orgId; });
-        var so = sibs.reduce(function (m, x) { return Math.max(m, x.sort_order != null ? x.sort_order : 0); }, 0) + 1;
-        var rec = null, e3 = null;
-        for (var t = 0; t < 4; t++) {
-          var newSif = (await naslednjaSifra()) + t;
-          rec = { sifra: newSif, koda: novId, naziv: nm, em: 'kos', cena1: 0, cena2: 0, org_id: orgId, sort_order: so };
-          e3 = (await sb.from('pricelist').insert(rec)).error;
-          if (!e3) break;
-          if (!/duplicat|unique|primary|already exists/i.test(e3.message || '')) break; // druga napaka → ne ponavljaj
-        }
-        if (e3) { toast('ID ni bilo mogoče shraniti: ' + e3.message); return; }
-        const e4 = (await sb.from('articles').update({ cena_sifra: rec.sifra }).eq('id', id)).error;
-        if (e4) { toast('Povezovanje ni uspelo. ' + napakaBesedilo(e4)); return; }
-        if (CENIK) { CENIK.push(rec); zgradiCenikMap(); }
-        toast('ID ' + novId + ' shranjen');
-        await konec();
-        return;
-      }
-      toast('Artikel shranjen');
-      await konec();
-    };
-    li.querySelector('.art-ren-save').addEventListener('click', e => { e.stopPropagation(); shrani(); });
-    [inp, idInp].forEach(el => el.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); shrani(); } else if (e.key === 'Escape') { konec(); } }));
-  }
-  function urediStranko(box, orgId) {
-    const o = ORGSEZNAM.find(x => x.id === orgId) || {};
+  async function urediStranko(box, orgId, gumb) {
+    if (gumb) { if (gumb.disabled) return; gumb.disabled = true; gumb.classList.add('nalaga'); }
+    try { await Promise.all([nalozicenik(), naloziClane(), naloziSkupineImena()]); } catch (e) {}
+    if (gumb) { gumb.disabled = false; gumb.classList.remove('nalaga'); }
+    if (!box.isConnected) return;
+    const o = ORGSEZNAM.find(x => x.id === orgId) || {}, sk = strankaSkupina(orgId), zCenami = !!CLANI && CLANI.some(a => a.org_id === orgId && a.cena_sifra != null);
+    const zacetni = !CLANI ? null : sk || (zCenami ? '*' : '');
+    box._grupe = artikliGrupe(); box._cenik = zacetni;
     box.innerHTML = `<div class="ur-form">
       <label class="ur-f"><span>Naziv</span><input type="text" data-e-naziv value="${escape_(o.name || '')}"></label>
       <div class="ur-grid nl-2">
@@ -9034,28 +8601,45 @@
         <label class="ur-f"><span>Davčna številka</span><input type="text" data-e-davcna value="${escape_(o.vat_id || '')}"></label>
       </div>
       <label class="ur-f"><span>Naslov</span><input type="text" data-e-naslov value="${escape_(o.address || '')}"></label>
+      ${zacetni == null ? '' : `<label class="ur-f"><span>Cenik</span><select data-e-cenik>${cenikMoznosti(box._grupe, zacetni, zacetni === '*')}</select></label>`}
       <p class="u-sub ur-msg" data-e-msg></p>
-      <div class="u-acts"><button type="button" class="danger" data-e-izbrisi>Izbriši stranko</button><button type="button" class="ur-save" data-e-shrani>Shrani</button><button type="button" data-e-preklici>Prekliči</button></div></div>`;
+      <div class="u-acts obr-akc"><button type="button" class="danger" data-e-izbrisi>Izbriši stranko</button><button type="button" class="ur-save" data-e-shrani data-shrani>Shrani</button><button type="button" data-e-preklici>Prekliči</button></div></div>`;
     box.querySelector('[data-e-naziv]').addEventListener('click', e => e.stopPropagation());
-    box.querySelector('[data-e-preklici]').addEventListener('click', e => { e.stopPropagation(); risiArtikleBox(box, orgId); });
+    box.querySelector('[data-e-preklici]').addEventListener('click', e => { e.stopPropagation(); oknoKoncaj(function () { if (_okno) _okno.varuj = null; risiArtikleBox(box, orgId); }); });
+    if (_okno && _okno.vsebina === box) { _okno.varuj = 'Shrani spremembe?'; _okno.odtis = oknoOdtis(_okno); }
     box.querySelector('[data-e-shrani]').addEventListener('click', e => { e.stopPropagation(); shraniStranko(box, orgId); });
     box.querySelector('[data-e-izbrisi]').addEventListener('click', e => { e.stopPropagation(); izbrisiStrankoStranke(orgId); });
   }
   async function shraniStranko(box, orgId) {
-    const g = s => box.querySelector(s);
+    const g = s => box.querySelector(s), pred = ORGVSE[orgId] || {};
     const naziv = g('[data-e-naziv]').value.trim();
     const msg = g('[data-e-msg]');
     if (!naziv) { napakaObr(msg, 'Vpiši naziv.', g('[data-e-naziv]')); return; }
     if (ORGSEZNAM.some(o => o.id !== orgId && (o.name || '').toLowerCase() === naziv.toLowerCase())) { napakaObr(msg, 'Druga stranka že ima ta naziv.', g('[data-e-naziv]')); return; }
     const patch = { name: naziv, legal_name: g('[data-e-podjetje]').value.trim() || null, vat_id: g('[data-e-davcna]').value.trim() || null, address: g('[data-e-naslov]').value.trim() || null };
-    napakaObr(msg, ''); msg.textContent = 'Shranjujem …';
-    const { error } = await sb.from('orgs').update(patch).eq('id', orgId);
-    if (error) { napakaObr(msg, napakaBesedilo(error)); return; }
-    const o = ORGSEZNAM.find(x => x.id === orgId);
-    if (o) { o.name = patch.name; o.legal_name = patch.legal_name; o.vat_id = patch.vat_id; o.address = patch.address; }
-    ORGIME[orgId] = patch.name;
+    [['name', '[data-e-naziv]'], ['legal_name', '[data-e-podjetje]'], ['vat_id', '[data-e-davcna]'], ['address', '[data-e-naslov]']].forEach(function (k) { const f = g(k[1]); if (f.value === f.defaultValue) delete patch[k[0]]; });   // nespremenjeno polje ne prepiše, kar je medtem vpisal kdo drug
+    const gumb = g('[data-e-shrani]'), cen = g('[data-e-cenik]'), nov = cen && cen.value !== box._cenik ? cen.value : null;
+    if (gumb.disabled) return;
+    if (Object.keys(patch).length || nov != null) {
+      gumb.disabled = true; gumb.classList.add('nalaga');
+      napakaObr(msg, ''); msg.textContent = 'Shranjujem …';
+      let error = null;
+      if (Object.keys(patch).length) error = (await sb.from('orgs').update(patch).eq('id', orgId)).error;
+      if (!error && nov != null) {
+        try {
+          await nastaviSkupinoStranki(orgId, (box._grupe[nov] || []).map(x => x.sifra)); box._cenik = nov;
+          logDodaj('Stranke', 'Urejeno', '»' + (patch.name || pred.name || '') + '« · ' + (nov ? imeCenika(nov) : 'Brez cenika'));
+          await naloziClane(true);
+        } catch (e) { error = e; }
+      }
+      gumb.disabled = false; gumb.classList.remove('nalaga');
+      if (error) { napakaObr(msg, napakaBesedilo(error)); return; }
+    }
+    const o = _okno && _okno.vsebina === box ? _okno : null, zapri = o && o.poShranitvi;
+    if (o) { o.varuj = null; o.poShranitvi = false; }
+    strankePremik(Object.assign({}, pred, ORGVSE[orgId], patch));
     toast('Podatki shranjeni');
-    await risiArtikleBox(box, orgId);
+    if (zapri) oknoZapri(); else await risiArtikleBox(box, orgId);
     render();
   }
   async function izbrisiStrankoStranke(orgId) {
@@ -9063,7 +8647,7 @@
     if (!await potrdiModal({ naslov: 'Izbriši stranko?', sporocilo: ime + '\n\nSpremni listi in artikli ostanejo. Obnoviš jo lahko 30 dni.', potrdi: 'Izbriši', nevarno: true })) return;
     const { error } = await sb.from('orgs').update({ deleted_at: new Date().toISOString() }).eq('id', orgId);
     if (error) { toast(napakaBesedilo(error)); return; }
-    ORGSEZNAM = ORGSEZNAM.filter(o => o.id !== orgId); delete ORGIME[orgId];
+    ORGSEZNAM = ORGSEZNAM.filter(o => o.id !== orgId); ORGNEAKT[orgId] = 1; strankeFiltri();   // ime ostane: listi in fakture ga še potrebujejo
     if (typeof CENIK !== 'undefined' && CENIK) zgradiCenikMap();
     logDodaj('Stranke', 'Izbrisano', ime);
     if (_okno) oknoZapri();
@@ -9077,11 +8661,6 @@
     try { await nalozicenik(); await naloziClane(); await naloziSkupineImena(); } catch (e) {}
     if (gumb) gumb.classList.remove('nalaga');
     const grupe = artikliGrupe();
-    const kljuci = Object.keys(grupe).filter(k => k !== '—' && (grupe[k] || []).length)
-      .sort((a, b) => a === 'SC' ? -1 : b === 'SC' ? 1 : a.localeCompare(b, 'sl'));
-    const imeCenika = k => k === 'SC' ? 'Splošni cenik' : imeSkupine(k);
-    const opcije = kljuci.map(k => `<option value="${escape_(k)}">${escape_(imeCenika(k))} · ${escape_(sklonArtiklov(grupe[k].length))}</option>`).join('') +
-      '<option value="">Brez cenika</option>';
     box.innerHTML = `<div class="ur-form">
       <label class="ur-f"><span>Naziv</span><input type="text" data-naziv autocomplete="off"></label>
       <div class="ur-grid nl-2">
@@ -9089,10 +8668,10 @@
         <label class="ur-f"><span>Davčna številka</span><input type="text" data-davcna autocomplete="off"></label>
       </div>
       <label class="ur-f"><span>Naslov</span><input type="text" data-naslov autocomplete="off"></label>
-      <label class="ur-f"><span>Cenik</span><select data-cenik>${opcije}</select></label>
+      <label class="ur-f"><span>Cenik</span><select data-cenik>${cenikMoznosti(grupe, null)}</select></label>
       <p class="u-sub ur-msg" data-msg role="status" aria-live="polite"></p>
-      <div class="u-acts"><button type="button" data-preklici>Prekliči</button><button type="button" class="ur-save" data-shrani>Ustvari</button></div></div>`;
-    box._grupe = grupe; box._imeCenika = imeCenika;
+      <div class="u-acts obr-akc"><button type="button" data-preklici>Prekliči</button><button type="button" class="ur-save" data-shrani>Dodaj</button></div></div>`;
+    box._grupe = grupe; box._legacy = box._poslano = null;
     box.querySelector('[data-preklici]').addEventListener('click', () => oknoKoncaj());
     box.querySelector('[data-shrani]').addEventListener('click', () => shraniNovaStranka(box));
     box.querySelector('[data-naziv]').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); shraniNovaStranka(box); } });
@@ -9109,16 +8688,20 @@
     const naziv = g('[data-naziv]').value.trim();
     const msg = g('[data-msg]');
     if (!naziv) { napakaObr(msg, 'Vpiši naziv.', box.querySelector('[data-naziv]')); return; }
-    if (ORGSEZNAM.some(o => (o.name || '').toLowerCase() === naziv.toLowerCase())) { napakaObr(msg, 'Stranka s tem nazivom že obstaja.', box.querySelector('[data-naziv]')); return; }
+    if (box._poslano !== naziv && ORGSEZNAM.some(o => (o.name || '').toLowerCase() === naziv.toLowerCase())) { napakaObr(msg, 'Stranka s tem nazivom že obstaja.', box.querySelector('[data-naziv]')); return; }
     const podjetje = g('[data-podjetje]').value.trim();
     const davcna = g('[data-davcna]').value.trim();
     const naslov = g('[data-naslov]').value.trim();
-    msg.textContent = 'Shranjujem …';
+    const gumb = g('[data-shrani]');
+    if (gumb.disabled) return;   // zapisovanje že teče
+    gumb.disabled = true; gumb.classList.add('nalaga');
+    napakaObr(msg, ''); msg.textContent = 'Shranjujem …';
     try {
-      const legacyId = 'p' + Date.now().toString(36) + Math.floor(Math.random() * 1e6).toString(36);
-      const { data: novOrg, error: e1 } = await sb.from('orgs').insert({ name: naziv, legal_name: podjetje || null, address: naslov || null, vat_id: davcna || null, legacy_id: legacyId }).select('id,name,legal_name,address,vat_id').single();
+      box._legacy = box._legacy || 'p' + Date.now().toString(36) + Math.floor(Math.random() * 1e6).toString(36);
+      box._poslano = naziv;
+      const { data: novOrg, error: e1 } = await sb.from('orgs').upsert({ name: naziv, legal_name: podjetje || null, address: naslov || null, vat_id: davcna || null, legacy_id: box._legacy }, { onConflict: 'legacy_id' }).select('id,name,legal_name,address,vat_id').single();
       if (e1) throw e1;
-      ORGSEZNAM.push(novOrg); ORGIME[novOrg.id] = novOrg.name;
+      strankePremik(novOrg);
       // cenik: stranka dobi artikle izbrane skupine (enako kot »Dodeli skupino« v Ceniku)
       const pre = g('[data-cenik]') ? g('[data-cenik]').value : '';
       const arts = pre && box._grupe ? (box._grupe[pre] || []) : [];
@@ -9128,13 +8711,13 @@
         try { await nastaviSkupinoStranki(novOrg.id, arts.map(x => x.sifra)); await naloziClane(true); }
         catch (e2) { cenikNapaka = e2; }
       }
-      logDodaj('Stranke', 'Dodano', 'Stranka »' + novOrg.name + '«' + (arts.length ? ' · ' + box._imeCenika(pre) : ''));
+      logDodaj('Stranke', 'Dodano', 'Stranka »' + novOrg.name + '«' + (arts.length ? ' · ' + imeCenika(pre) : ''));
       if (_okno && _okno.vsebina === box) oknoZapri();
-      toast(cenikNapaka ? 'Stranka ustvarjena — cenika ni bilo mogoče dodati: ' + napakaBesedilo(cenikNapaka) : 'Stranka ' + novOrg.name + ' ustvarjena' + (arts.length ? ' · ' + box._imeCenika(pre) : ''));
+      toast(cenikNapaka ? 'Stranka je ustvarjena, cenika pa ni bilo mogoče dodati. ' + napakaBesedilo(cenikNapaka) : 'Stranka ' + novOrg.name + ' ustvarjena' + (arts.length ? ' · ' + imeCenika(pre) : ''));
       render();
     } catch (e) {
       napakaObr(msg, napakaBesedilo(e));
-    }
+    } finally { gumb.disabled = false; gumb.classList.remove('nalaga'); }
   }
 
   /* ══════════ KOLEDAR VOŽENJ (5.12) — Spremni listi → Dostave ══════════
@@ -9156,6 +8739,19 @@
     if (v.ponavljanje === '2tedna') return Math.round((dostPonedeljek(iso) - dostPonedeljek(v.zacetek)) / 6048e5) % 2 === 0;
     return true;
   }
+  // Dve vožnji k isti stranki na isti dan: enkratna pred redno, nato zgodnejša (enako kot dostava_dan v bazi, 87)
+  function dostPrednost(a, b) {
+    return (a.ponavljanje !== 'ne') - (b.ponavljanje !== 'ne') || String(a.ura || '99').localeCompare(String(b.ura || '99')) || String(a.created_at || '').localeCompare(String(b.created_at || ''));
+  }
+  // redna vožnja, ki že teče: sprememba in izbris veljata od danes, pretekli dnevi ostanejo
+  function dostTece(v) { var d = danes10(); return !!v && v.ponavljanje !== 'ne' && v.zacetek < d && (!v.konec || v.konec >= d); }
+  function dostVceraj() { var d = new Date(danes10() + 'T12:00:00'); d.setDate(d.getDate() - 1); return isoLokalno(d); }
+  // prvi dan od »od« naprej, na katerega vožnja res pade (začetek je lahko četrtek, vožnja pa ob ponedeljkih)
+  function dostPrvi(v, od) {
+    var d = new Date((od > v.zacetek ? od : v.zacetek) + 'T12:00:00');
+    for (var i = 0; i < 62; i++, d.setDate(d.getDate() + 1)) if (dostVoznjaNaDan(v, isoLokalno(d))) return isoLokalno(d);
+    return null;
+  }
   function dostPonOpis(v) {
     if (!v || v.ponavljanje === 'ne') return 'Enkratna';
     var dn = dostDniVoznje(v).map(function (d) { return ['ponedeljek', 'torek', 'sreda', 'četrtek', 'petek', 'sobota', 'nedelja'][d - 1]; }).join(', ');
@@ -9172,26 +8768,25 @@
   async function dostNalozi() {
     var dni = dostMreza(DOST.mesec), od = dni[0], do_ = dni[dni.length - 1], g = ++DOST.gen;
     var r = await Promise.all([
-      sb.from('dostave_voznje').select('id,org_id,zacetek,ura,ponavljanje,dnevi,konec,opomba').is('deleted_at', null),
+      sb.from('dostave_voznje').select('id,org_id,zacetek,ura,ponavljanje,dnevi,konec,opomba,created_at').is('deleted_at', null),
       sb.from('dostave').select('id,datum,org_id,voznja_id,izredna,izpuscena,opravljeno_at,opravil,opomba').gte('datum', od).lte('datum', do_).is('deleted_at', null)
     ]);
     if (r[0].error) throw r[0].error;
     if (r[1].error) throw r[1].error;
     if (g !== DOST.gen) return false;
-    DOST.voznje = r[0].data || [];
+    DOST.voznje = (r[0].data || []).sort(dostPrednost);
     var z = {}; (r[1].data || []).forEach(function (x) { z[x.datum + '|' + x.org_id] = x; });
     DOST.zapisi = z; DOST.obseg = [od, do_];
     return true;
   }
-  function dostOrg(id) { return ORGSEZNAM.filter(function (o) { return o.id === id; })[0] || null; }
+  function dostOrg(id) { return ORGVSE[id] || null; }
   // postaje dne: vožnje, ki padejo na ta dan (brez izpuščenih); opravljene brez vožnje ostanejo vidne
   function dostPostaje(iso) {
     var po = {}, Z = DOST.zapisi || {};
     (DOST.voznje || []).forEach(function (v) {
-      if (!dostVoznjaNaDan(v, iso)) return;
+      if (po[v.org_id] || !dostVoznjaNaDan(v, iso)) return;
       var o = dostOrg(v.org_id), z = Z[iso + '|' + v.org_id]; if (!o || (z && z.izpuscena)) return;
-      var ura = v.ura ? String(v.ura).slice(0, 5) : '';
-      if (!po[v.org_id] || (ura && (!po[v.org_id].ura || ura < po[v.org_id].ura))) po[v.org_id] = { org: o, v: v, ura: ura, zapis: z || null };
+      po[v.org_id] = { org: o, v: v, ura: v.ura ? String(v.ura).slice(0, 5) : '', zapis: z || null };
     });
     Object.keys(Z).forEach(function (k) {
       var z = Z[k]; if (z.datum !== iso || z.izpuscena || !z.opravljeno_at || po[z.org_id]) return;
@@ -9201,6 +8796,8 @@
       return (a.ura || '99').localeCompare(b.ura || '99') || a.org.name.localeCompare(b.org.name, 'sl', { sensitivity: 'base' });
     });
   }
+  // ura potrditve; za dan nazaj (potrjeno pozneje) je ura brez pomena
+  function dostUra(z) { return isoLokalno(new Date(z.opravljeno_at)) === z.datum ? uraMin(z.opravljeno_at) : ''; }
   function dostListi(org, iso) { return LISTI.filter(function (l) { return l.org_id === org && l.doc_date === iso; }); }
   async function risiDostave() {
     var box = $('dostList'); if (!box) return;
@@ -9213,7 +8810,7 @@
     { var nb2 = $('dostNovaBtn'); if (nb2) nb2.classList.toggle('hidden', !sme('dostave', 'w')); }
     dostRisi();
     try { if (await dostNalozi()) dostRisi(); }
-    catch (e) { var p = box.querySelector('.dost-dan-pan'); if (p) p.innerHTML = '<p class="u-sub">' + escape_(napakaBesedilo(e)) + '</p>'; }
+    catch (e) { var p = box.querySelector('.dost-dan-pan'); if (p) p.innerHTML = '<p class="u-sub">' + escape_(napakaKratko(e)) + '</p>'; }
   }
   function dostRisi() {
     var box = $('dostList'); if (!box) return;
@@ -9241,9 +8838,9 @@
     $('dostPod').textContent = ps && ps.length && DOST.dan === danes ? opr + ' / ' + ps.length + ' opravljenih danes' : '';
     var panel = '<div class="dost-dan-pan"><div class="dost-dan-h"><h3 class="sec-h">' + escape_(vuDanNaziv(DOST.dan)) + '</h3>' +
       (ps && ps.length ? '<span class="dost-dan-st">' + opr + ' / ' + ps.length + ' opravljenih</span>' : '') + '</div>' +
-      (ps === null ? NALAGANJE : !ps.length ? '<p class="u-sub dost-prazno">Ta dan ni voženj.</p>' : '<div class="dost-postaje' + (ps.some(function (p) { return p.ura; }) ? '' : ' brez-ur') + '">' + ps.map(function (p) {
+      (ps === null ? NALAGANJE : !ps.length ? '<p class="u-sub dost-prazno">Ta dan ni voženj</p>' : '<div class="dost-postaje' + (ps.some(function (p) { return p.ura; }) ? '' : ' brez-ur') + '">' + ps.map(function (p) {
         var o = !!(p.zapis && p.zapis.opravljeno_at), zam = !o && potrjuje && DOST.dan < danes, n = dostListi(p.org.id, DOST.dan).length;
-        var pod = o ? 'Opravljeno ' + uraMin(p.zapis.opravljeno_at) : zam ? 'Ni opravljeno' : p.org.address || '';
+        var pod = o ? ('Opravljeno ' + dostUra(p.zapis)).trim() : zam ? 'Ni opravljeno' : p.org.address || '';
         return '<button type="button" class="dost-stop' + (o ? ' opr' : zam ? ' ni' : '') + '" data-dost="' + escape_(p.org.id) + '" aria-haspopup="dialog"><span class="dost-stop-ura">' + escape_(p.ura) + '</span>' +
           '<span class="dost-stop-t"><span class="dost-stop-ime">' + escape_(p.org.name) + '</span>' + (pod ? '<span class="dost-stop-nasl">' + escape_(pod) + '</span>' : '') + '</span>' +
           '<span class="dost-stop-st">' + escape_(!o && n ? sklonListov(n) : '') + '</span><span class="chev" aria-hidden="true">›</span></button>';
@@ -9257,6 +8854,9 @@
     }); });
     box.querySelectorAll('[data-dost]').forEach(function (b) { b.addEventListener('click', function () { dostOdpri(b); }); });
     oknoPoIzrisu();
+    // odprta postaja: stanje je medtem lahko spremenil voznik
+    var od = _okno && !_okno.zapiram && _okno.vsebina;
+    if (od && od._postaja && od.querySelector('.dost-det') && !od.querySelector('button.nalaga')) dostRisiOkno(od, od._postaja);
   }
   function sklonPostaj(n) { var m = n % 100; return n + ' ' + (m === 1 ? 'postaja' : m === 2 ? 'postaji' : (m === 3 || m === 4) ? 'postaje' : 'postaj'); }
   async function dostNaMesec(mesec) {
@@ -9268,7 +8868,7 @@
   function dostNajdi(org) { return document.querySelector('#dostList [data-dost="' + String(org).replace(/"/g, '\\"') + '"]'); }
   function dostOdpri(btn) {
     if (_okno) return;
-    var org = btn.dataset.dost, dan = DOST.dan, box = document.createElement('div'); box.className = 'dost-okno';
+    var org = btn.dataset.dost, dan = DOST.dan, box = document.createElement('div'); box.className = 'dost-okno'; box._postaja = org;
     dostRisiOkno(box, org);
     oknoOdpri(btn, box, function () { return DOST.dan === dan ? dostNajdi(org) : null; }, {
       ozko: true,
@@ -9284,42 +8884,55 @@
       (v && v.ponavljanje !== 'ne' ? '<dt>Ponavljanje</dt><dd>' + escape_(dostPonOpis(v)) + '</dd>' : '') +
       (v && v.opomba ? '<dt>Opomba</dt><dd class="rekl-besedilo">' + escape_(v.opomba) + '</dd>' : '') +
       (listi.length ? '<dt>' + (listi.length > 1 ? 'Spremni listi' : 'Spremni list') + '</dt><dd>' + escape_(listi.map(function (l) { return l.number + ' · ' + sklonKosov(l.total_pieces || 0); }).join(', ')) + '</dd>' : '') +
-      '<dt>Stanje</dt><dd>' + (opr ? 'Opravljeno ob ' + escape_(uraMin(z.opravljeno_at)) + (z.opravil ? ' · ' + escape_(z.opravil) : '') : DOST.dan < danes10() ? 'Ni opravljeno' : 'Čaka') + '</dd></dl>' +
+      '<dt>Stanje</dt><dd>' + (opr ? 'Opravljeno' + (dostUra(z) ? ' ob ' + escape_(dostUra(z)) : '') + (z.opravil ? ' · ' + escape_(z.opravil) : '') : DOST.dan < danes10() ? 'Ni opravljeno' : 'Čaka') + '</dd></dl>' +
       '<div class="u-acts dost-akc">' +
         (naslov ? '<a class="dost-zemljevid" href="https://www.google.com/maps/search/?api=1&query=' + encodeURIComponent(naslov) + '" target="_blank" rel="noopener">Zemljevid</a>' : '') +
         (w && v && !opr ? (v.ponavljanje === 'ne' ? '<button type="button" class="danger" data-dbrisi>Izbriši vožnjo</button>' : '<button type="button" data-dizpusti>Izpusti ta dan</button>') : '') +
         (w && v ? '<button type="button" data-duredi>Uredi vožnjo</button>' : '') +
-        (w ? (opr ? '<button type="button" data-dopr="0">Ni opravljeno</button>' : '<button type="button" class="ur-save" data-dopr="1">Opravljeno</button>') : '') +
+        (w ? (opr ? '<button type="button" data-dopr="0">Ni opravljeno</button>' : DOST.dan <= danes10() ? '<button type="button" class="ur-save" data-dopr="1">Opravljeno</button>' : '') : '') +
       '</div></div>';
     var g = function (s) { return box.querySelector(s); }, dan = DOST.dan;
-    // zapis za dan in stranko (opravljeno / izpuščena)
-    async function zapisi(sprememba) {
-      var r = z ? await sb.from('dostave').update(sprememba).eq('id', z.id) : await sb.from('dostave').insert(Object.assign({ datum: dan, org_id: org, voznja_id: v ? v.id : null }, sprememba)).select('id').single();
-      if (r.error) { toast(napakaBesedilo(r.error)); return false; }
+    // Zapis za dan in stranko (opravljeno / izpuščena). Voznik ga je medtem lahko že odprl; njegova potrditev obvelja.
+    async function zapisi(sprememba, b) {
+      b.disabled = true; b.classList.add('nalaga');
+      var popravi = function (id) { var u = sb.from('dostave').update(sprememba).eq('id', id); return sprememba.opravljeno_at ? u.is('opravljeno_at', null) : u; };
+      var r = z ? await popravi(z.id) : await sb.from('dostave').insert(Object.assign({ datum: dan, org_id: org, voznja_id: v ? v.id : null }, sprememba));
+      if (r.error && r.error.code === '23505') {
+        var ob = await sb.from('dostave').select('id').eq('datum', dan).eq('org_id', org).is('deleted_at', null).maybeSingle();
+        if (ob.data) r = await popravi(ob.data.id);
+      }
+      if (r.error) { toast(napakaBesedilo(r.error)); b.disabled = false; b.classList.remove('nalaga'); return false; }
       return true;
     }
     if (g('[data-dopr]')) g('[data-dopr]').addEventListener('click', async function () {
-      var b = this, vkl = b.dataset.dopr === '1'; b.disabled = true; b.classList.add('nalaga');
-      if (!await zapisi({ opravljeno_at: vkl ? new Date().toISOString() : null, opravil: vkl ? (JAZIME || null) : null })) { b.disabled = false; b.classList.remove('nalaga'); return; }
+      var vkl = this.dataset.dopr === '1';
+      if (!await zapisi({ opravljeno_at: vkl ? new Date().toISOString() : null, opravil: vkl ? (JAZIME || null) : null }, this)) return;
       logDodaj('Dostave', vkl ? 'Opravljeno' : 'Ni opravljeno', p.org.name + ' · ' + datum(dan));
       await dostOsvezi(); dostRisiOkno(box, org); if (_okno) oknoGlava();
     });
     if (g('[data-dizpusti]')) g('[data-dizpusti]').addEventListener('click', async function () {
-      if (!await zapisi({ izpuscena: true })) return;
+      if (!await zapisi({ izpuscena: true }, this)) return;
       logDodaj('Dostave', 'Izpuščeno', p.org.name + ' · ' + datum(dan));
       if (_okno) oknoZapri();
-      await dostOsvezi(); toast(p.org.name + ' · ' + datum(dan) + ' izpuščeno', { besedilo: 'Razveljavi', ob: async function () { var zz = (DOST.zapisi || {})[dan + '|' + org]; if (zz) { await sb.from('dostave').update({ izpuscena: false }).eq('id', zz.id); dostOsvezi(); } } });
+      await dostOsvezi(); toast(p.org.name + ' · ' + datum(dan) + ' izpuščeno', { besedilo: 'Razveljavi', ob: async function () { var u = await sb.from('dostave').update({ izpuscena: false }).eq('org_id', org).eq('datum', dan); if (u.error) toast(napakaBesedilo(u.error)); else dostOsvezi(); } });
     });
     if (g('[data-dbrisi]')) g('[data-dbrisi]').addEventListener('click', async function () {
-      var ok = await potrdiModal({ naslov: 'Izbriši vožnjo?', sporocilo: p.org.name + ' · ' + datum(dan), potrdi: 'Izbriši', nevarno: true });
-      if (!ok) return;
-      var r = await sb.from('dostave_voznje').update({ deleted_at: new Date().toISOString() }).eq('id', v.id);
-      if (r.error) { toast(napakaBesedilo(r.error)); return; }
-      logDodaj('Dostave', 'Vožnja izbrisana', p.org.name + ' · ' + datum(dan));
-      if (_okno) oknoZapri();
-      dostOsvezi(); toastIzbris('Vožnja je izbrisana', 'dostave_voznje', 'id', v.id, dostOsvezi);
+      dostIzbrisi(v, datum(dan));
     });
     if (g('[data-duredi]')) g('[data-duredi]').addEventListener('click', function () { dostObrazec(v, box, org); });
+  }
+  async function dostIzbrisi(v, kdaj) {
+    var ime = (ORGIME[v.org_id] || '') + ' · ' + kdaj, tece = dostTece(v);
+    if (!await potrdiModal({ naslov: 'Izbriši vožnjo?', sporocilo: ime + (tece ? '\n\nPretekli dnevi ostanejo.' : ''), potrdi: 'Izbriši', nevarno: true })) return;
+    var r = await sb.from('dostave_voznje').update(tece ? { konec: dostVceraj() } : { deleted_at: new Date().toISOString() }).eq('id', v.id);
+    if (r.error) { toast(napakaBesedilo(r.error)); return; }
+    logDodaj('Dostave', 'Vožnja izbrisana', ime);
+    if (_okno) { _okno.varuj = null; oknoZapri(); }
+    dostOsvezi();
+    toast('Vožnja je izbrisana', { besedilo: 'Razveljavi', ob: async function () {
+      var u = await sb.from('dostave_voznje').update(tece ? { konec: v.konec } : { deleted_at: null }).eq('id', v.id);
+      if (u.error) toast(napakaBesedilo(u.error)); else dostOsvezi();
+    } });
   }
   // obrazec vožnje: v = null → nova (okno iz gumba »Vožnja«, datum = izbran dan); sicer urejanje v odprtem oknu postaje
   function dostObrazec(v, box, orgPostaje) {
@@ -9330,28 +8943,28 @@
     var zac = v ? v.zacetek : DOST.dan, dn = v ? dostDniVoznje(v) : [dostDanTedna(zac)];
     box.innerHTML = '<div class="ur-form dost-obr">' +
       '<label class="ur-f"><span>Stranka</span><select data-org>' + (nova ? '<option value="">Izberi stranko</option>' : '') + opc + '</select></label>' +
-      '<div class="ur-grid nl-2"><label class="ur-f"><span>Datum</span><input type="date" data-zacetek value="' + escape_(zac) + '"></label>' +
+      '<div class="ur-grid nl-2"><label class="ur-f"><span data-zacetek-ime></span><input type="date" data-zacetek value="' + escape_(zac) + '"></label>' +
       '<label class="ur-f"><span>Ura</span><input type="time" data-ura value="' + escape_(v && v.ura ? String(v.ura).slice(0, 5) : '') + '"></label></div>' +
       '<label class="ur-f"><span>Ponavljanje</span><select data-pon>' + DOST_PON.map(function (x) { return '<option value="' + x[0] + '"' + ((v ? v.ponavljanje : 'ne') === x[0] ? ' selected' : '') + '>' + x[1] + '</option>'; }).join('') + '</select></label>' +
       '<div class="ur-f" data-dni-polje><span>Dnevi</span><span class="dost-obr-dni" role="group" aria-label="Dnevi">' + DOST_DNEVI.map(function (d) { var on = dn.indexOf(d[0]) >= 0; return '<button type="button" class="dost-dan' + (on ? ' on' : '') + '" data-dan="' + d[0] + '" aria-pressed="' + on + '">' + d[1] + '</button>'; }).join('') + '</span></div>' +
       '<label class="ur-f" data-konec-polje><span>Do</span><input type="date" data-konec value="' + escape_(v && v.konec ? v.konec : '') + '"></label>' +
       '<label class="ur-f"><span>Opomba za voznika</span><input type="text" data-opomba maxlength="200" value="' + escape_(v && v.opomba || '') + '"></label>' +
       '<p class="u-sub ur-msg" data-msg role="status" aria-live="polite"></p>' +
-      '<div class="u-acts">' + (nova ? '' : '<button type="button" class="danger" data-brisi>Izbriši vožnjo</button>') + '<button type="button" data-preklici>Prekliči</button><button type="button" class="ur-save" data-shrani>' + (nova ? 'Dodaj' : 'Shrani') + '</button></div></div>';
+      '<div class="u-acts obr-akc">' + (nova ? '' : '<button type="button" class="danger" data-brisi>Izbriši vožnjo</button>') + '<button type="button" data-preklici>Prekliči</button><button type="button" class="ur-save" data-shrani>' + (nova ? 'Dodaj' : 'Shrani') + '</button></div></div>';
     var g = function (s) { return box.querySelector(s); };
-    function vidnost() { var p = g('[data-pon]').value; g('[data-dni-polje]').hidden = !(p === 'tedensko' || p === '2tedna'); g('[data-konec-polje]').hidden = p === 'ne'; }
+    function vidnost() {
+      var p = g('[data-pon]').value, za = g('[data-zacetek]');
+      g('[data-dni-polje]').hidden = !(p === 'tedensko' || p === '2tedna'); g('[data-konec-polje]').hidden = p === 'ne';
+      g('[data-zacetek-ime]').textContent = p === 'ne' ? 'Datum' : 'Od';
+      // redna vožnja postane enkratna: velja za odprti dan, ne za začetek vrste
+      if (v && v.ponavljanje !== 'ne') { if (p === 'ne' && za.value === v.zacetek) za.value = DOST.dan; else if (p !== 'ne' && za.value === DOST.dan) za.value = v.zacetek; }
+    }
     vidnost(); g('[data-pon]').addEventListener('change', vidnost);
     g('[data-zacetek]').addEventListener('change', function () { if (!nova) return; var on = box.querySelectorAll('.dost-obr-dni .dost-dan.on'); if (on.length <= 1) { box.querySelectorAll('.dost-obr-dni .dost-dan').forEach(function (b) { var x = +b.dataset.dan === dostDanTedna(g('[data-zacetek]').value || DOST.dan); b.classList.toggle('on', x); b.setAttribute('aria-pressed', x); }); } });
     box.querySelector('.dost-obr-dni').addEventListener('click', function (e) { var b = e.target.closest('.dost-dan'); if (!b) return; var on = !b.classList.contains('on'); b.classList.toggle('on', on); b.setAttribute('aria-pressed', on); });
     g('[data-preklici]').addEventListener('click', function () { if (nova) oknoKoncaj(); else oknoKoncaj(function () { if (_okno) _okno.varuj = null; dostRisiOkno(box, orgPostaje); }); });
     if (g('[data-brisi]')) g('[data-brisi]').addEventListener('click', async function () {
-      var ok = await potrdiModal({ naslov: 'Izbriši vožnjo?', sporocilo: (ORGIME[v.org_id] || '') + ' · ' + dostPonOpis(v), potrdi: 'Izbriši', nevarno: true });
-      if (!ok) return;
-      var r = await sb.from('dostave_voznje').update({ deleted_at: new Date().toISOString() }).eq('id', v.id);
-      if (r.error) { toast(napakaBesedilo(r.error)); return; }
-      logDodaj('Dostave', 'Vožnja izbrisana', (ORGIME[v.org_id] || '') + ' · ' + dostPonOpis(v));
-      if (_okno) { _okno.varuj = null; oknoZapri(); }
-      dostOsvezi(); toastIzbris('Vožnja je izbrisana', 'dostave_voznje', 'id', v.id, dostOsvezi);
+      dostIzbrisi(v, dostPonOpis(v));
     });
     g('[data-shrani]').addEventListener('click', async function () {
       var btn = this, msg = g('[data-msg]'), org = g('[data-org]').value, pon = g('[data-pon]').value, zacetek = g('[data-zacetek]').value, konec = pon === 'ne' ? '' : g('[data-konec]').value;
@@ -9362,12 +8975,26 @@
       if ((pon === 'tedensko' || pon === '2tedna') && !dnevi.length) { napakaObr(msg, 'Izberi vsaj en dan.'); return; }
       var zap = { org_id: org, zacetek: zacetek, ura: g('[data-ura]').value || null, ponavljanje: pon, dnevi: dnevi, konec: konec || null, opomba: g('[data-opomba]').value.trim() || null };
       btn.disabled = true; btn.classList.add('nalaga'); napakaObr(msg, '');
-      var r = nova ? await sb.from('dostave_voznje').insert(zap).select('id').single() : await sb.from('dostave_voznje').update(zap).eq('id', v.id);
+      box._id = box._id || novUuid();   // izgubljen odgovor in nov poskus: ista vožnja
+      var T = sb.from('dostave_voznje'), dodaj = function (od) { return sb.from('dostave_voznje').upsert(Object.assign({ id: box._id }, zap, od ? { zacetek: od } : {}), { onConflict: 'id' }); }, r;
+      var drugace = v && ([zap.org_id, zap.ponavljanje, zap.ura || '', zap.zacetek, zap.dnevi.join()].join('|') !== [v.org_id, v.ponavljanje, String(v.ura || '').slice(0, 5), v.zacetek, (v.dnevi || []).join()].join('|'));
+      if (nova) r = await dodaj();
+      else if (drugace && dostTece(v) && zacetek >= v.zacetek && !(zap.konec && zap.konec < danes10())) {   // stara vrsta se konča včeraj, nova se začne s prvim naslednjim dnem
+        var prvi = pon === 'ne' ? zacetek : dostPrvi(zap, danes10());
+        r = prvi ? await dodaj(prvi) : {};
+        if (!r.error) r = await T.update({ konec: dostVceraj() }).eq('id', v.id);
+      } else r = await T.update(zap).eq('id', v.id);
       if (r.error) { napakaObr(msg, napakaBesedilo(r.error)); btn.disabled = false; btn.classList.remove('nalaga'); return; }
+      // če je bil ta dan pri tej stranki prej izpuščen, vožnja sicer ne bi bila vidna
+      if (nova || zacetek !== v.zacetek) { try { await sb.from('dostave').update({ izpuscena: false }).eq('org_id', org).eq('datum', zacetek).eq('izpuscena', true); } catch (e) {} }
       logDodaj('Dostave', nova ? 'Vožnja dodana' : 'Vožnja urejena', (ORGIME[org] || '') + ' · ' + dostPonOpis(zap));
       if (_okno) _okno.varuj = null;
-      if (nova) { if (_okno) oknoZapri(); DOST.dan = zacetek; if (zacetek.slice(0, 7) !== DOST.mesec) { dostNaMesec(zacetek.slice(0, 7)); return; } dostOsvezi(); toast('Vožnja dodana'); }
-      else { await dostOsvezi(); if (dostPostaja(orgPostaje)) dostRisiOkno(box, orgPostaje); else if (_okno) oknoZapri(); }
+      if (nova) {
+        if (_okno) oknoZapri(); DOST.dan = dostPrvi(zap, zacetek) || zacetek;
+        if (DOST.dan.slice(0, 7) !== DOST.mesec) dostNaMesec(DOST.dan.slice(0, 7)); else dostOsvezi();
+        toast('Vožnja je dodana');
+      }
+      else { toast('Vožnja je shranjena'); await dostOsvezi(); if (dostPostaja(orgPostaje)) dostRisiOkno(box, orgPostaje); else if (_okno) oknoZapri(); }
     });
     if (nova) {
       oknoOdpri(gumb, box, function () { return $('dostNovaBtn'); }, {
@@ -9384,13 +9011,13 @@
      → datum → vrsta in kosi ›. Klik odpre okno s podrobnostmi, fotografijami in dejanji (Uredi, Rešeno / Odpri znova, Izbriši).
      »Nova reklamacija« odpre obrazec v oknu. Fotografije: bucket »dokumenti«, reklamacije/<id>/… (pomanjšane na 1600 px).
      Samo evidenca — nič se ne zaračuna (odločitev lastnika 2026-11-17). */
-  var REKL = null, REKL_URL = {}, REKL_ODPRTA = null;   // REKL_ODPRTA: kartica odprtega okna ostane, dokler je okno odprto (tudi če je filter ne bi več pokazal)
-  var REKL_VRSTE = [['izgubljen', 'Izgubljen kos'], ['poskodovan', 'Poškodovan kos'], ['neociscen', 'Neočiščeno ali madež'], ['napacna_dostava', 'Napačna dostava'], ['drugo', 'Drugo']];
+  var REKL = null, REKL_URL = {}, REKL_URL_DO = {}, REKL_ODPRTA = null;   // REKL_ODPRTA: kartica odprtega okna ostane, dokler je okno odprto (tudi če je filter ne bi več pokazal)
+  var REKL_VRSTE = [['izgubljen', 'Izgubljen kos'], ['poskodovan', 'Poškodovan kos'], ['neociscen', 'Neočiščeno'], ['napacna_dostava', 'Napačna dostava'], ['drugo', 'Drugo']];
   function reklVrsta(v) { var x = REKL_VRSTE.filter(function (r) { return r[0] === v; })[0]; return x ? x[1] : v; }
   function reklFilter() { try { return localStorage.getItem('sc-rekl-filter') || 'odprte'; } catch (e) { return 'odprte'; } }
   function reklPoId(id) { return (REKL || []).filter(function (x) { return x.id === id; })[0] || null; }
   function reklListSt(r) { var l = r && r.note_id && LISTI.filter(function (x) { return x.id === r.note_id; })[0]; return l ? l.number : ''; }
-  function reklKosi(r) { return r.kosov ? r.kosov + ' × ' + (r.artikel || 'kos') : (r.artikel || ''); }
+  function reklKosi(r) { return r.kosov ? r.kosov + '\u00a0×\u00a0' + (r.artikel || 'kos') : (r.artikel || ''); }
   async function naloziReklamacije() {
     var r = await sb.from('reklamacije').select('id,org_id,note_id,datum,vrsta,artikel,kosov,opis,slike,stanje,resitev,resena_at,resil,avtor,created_at')
       .is('deleted_at', null).order('datum', { ascending: false }).order('created_at', { ascending: false }).limit(2000);
@@ -9409,12 +9036,12 @@
     { var nb2 = $('reklNovaBtn'); if (nb2) nb2.classList.toggle('hidden', !sme('reklamacije', 'w')); }
     pokaziNalaganje(box);
     try { await naloziReklamacije(); }
-    catch (e) { if (!box.dataset.loaded) box.innerHTML = '<div class="rows"><div class="empty"><h3>Nalaganje ni uspelo</h3><p class="u-sub">' + escape_(napakaBesedilo(e)) + '</p></div></div>'; return; }
+    catch (e) { if (!box.dataset.loaded) box.innerHTML = '<div class="rows"><div class="empty"><h3>Nalaganje ni uspelo</h3><p class="u-sub">' + escape_(napakaKratko(e)) + '</p></div></div>'; return; }
     reklRisi();
   }
   function reklRisi() {
     var box = $('reklList'); if (!box || !REKL) return;
-    var q = (($('reklIsci') || {}).value || '').trim().toLowerCase(), f = reklFilter();
+    var q = iskBesede(($('reklIsci') || {}).value), f = reklFilter();
     var odprtih = REKL.filter(function (r) { return r.stanje === 'odprta'; }).length;
     $('sec-reklamacije').classList.toggle('brez-podatkov', !REKL.length);
     $('reklPod').textContent = odprtih ? stevilo(odprtih) + (function (m) { return m === 1 ? ' odprta' : m === 2 ? ' odprti' : (m === 3 || m === 4) ? ' odprte' : ' odprtih'; })(odprtih % 100) : '';
@@ -9422,14 +9049,14 @@
       if (r.id === REKL_ODPRTA) return true;
       if (f === 'odprte' && r.stanje !== 'odprta') return false;
       if (f === 'resene' && r.stanje !== 'resena') return false;
-      return !q || [ORGIME[r.org_id], reklVrsta(r.vrsta), r.artikel, r.opis, r.resitev, reklListSt(r), datum(r.datum)].join(' ').toLowerCase().indexOf(q) >= 0;
+      return !q.length || iskUjema(q, [ORGIME[r.org_id], reklVrsta(r.vrsta), r.artikel, r.opis, r.resitev, reklListSt(r), datum(r.datum)].join(' '));
     });
     if (!list.length) {
-      box.innerHTML = '<div class="rows"><div class="empty"><h3>' + (!REKL.length ? 'Še ni reklamacij' : q ? 'Nič se ne ujema' : f === 'odprte' ? 'Ni odprtih reklamacij' : 'Ni reklamacij') + '</h3></div></div>';
+      box.innerHTML = '<div class="rows"><div class="empty"><h3>' + (!REKL.length ? 'Še ni reklamacij' : q.length ? 'Ni zadetkov' : f === 'odprte' ? 'Ni odprtih reklamacij' : 'Ni reklamacij') + '</h3></div></div>';
       box.dataset.loaded = '1'; oknoPoIzrisu(); return;
     }
     box.innerHTML = '<div class="rows rekl-kart">' + list.map(function (r) {
-      var nasl = reklVrsta(r.vrsta) + (reklKosi(r) ? ' · ' + reklKosi(r) : '');
+      var nasl = reklVrsta(r.vrsta) + (reklKosi(r) ? '\u00a0· ' + reklKosi(r) : '');
       return '<div class="lcell' + (r.stanje === 'resena' ? ' rekl-resena' : '') + '"><button class="row" type="button" data-rekl="' + escape_(r.id) + '" style="' + naslovnica(BARVE_STANJA[r.stanje === 'resena' ? 'green' : 'yellow'], r.id) + '" aria-haspopup="dialog">' +
         '<span><span class="row-name"><span class="row-nm">' + escape_(ORGIME[r.org_id] || 'Stranka') + '</span></span><br><span class="row-legal">' + escape_(nasl) + '</span></span>' +
         '<span class="num">' + escape_(datum(r.datum)) + '</span><span class="chev" aria-hidden="true">›</span></button></div>';
@@ -9456,9 +9083,9 @@
     oknoOdpri(btn, box, function () { return reklNajdi(r.id); }, { ozko: true, glava: reklGlava(r.id), obZaprtju: function () { REKL_ODPRTA = null; setTimeout(reklRisi, 0); } });
   }
   async function reklSlikeUrl(poti) {
-    var manjka = poti.filter(function (p) { return !REKL_URL[p]; });
+    var manjka = poti.filter(function (p) { return !(REKL_URL[p] && REKL_URL_DO[p] > Date.now() + 300000); });
     if (manjka.length) {
-      try { var su = await sb.storage.from('dokumenti').createSignedUrls(manjka, 3600); (su.data || []).forEach(function (x) { if (x && x.signedUrl && x.path) REKL_URL[x.path] = x.signedUrl; }); } catch (e) {}
+      try { var su = await sb.storage.from('dokumenti').createSignedUrls(manjka, 3600); (su.data || []).forEach(function (x) { if (x && x.signedUrl && x.path) { REKL_URL[x.path] = x.signedUrl; REKL_URL_DO[x.path] = Date.now() + 3600000; } }); } catch (e) {}
     }
     return poti.map(function (p) { return REKL_URL[p] || ''; });
   }
@@ -9467,7 +9094,7 @@
     var w = sme('reklamacije', 'w'), st = reklListSt(r);
     box.innerHTML = '<div class="rekl-det"><dl class="okno-dl">' +
       (reklKosi(r) ? '<dt>Kosi</dt><dd>' + escape_(reklKosi(r)) + '</dd>' : '') +
-      (st ? '<dt>Spremni list</dt><dd>' + escape_(st) + '</dd>' : '') +
+      (st ? '<dt>Spremni list</dt><dd><button type="button" class="link-btn" data-rekl-list>' + escape_(st) + '</button></dd>' : '') +
       (r.opis ? '<dt>Opis</dt><dd class="rekl-besedilo">' + escape_(r.opis) + '</dd>' : '') +
       '<dt>Stanje</dt><dd>' + (r.stanje === 'resena' ? 'Rešena' + (r.resena_at ? ' ' + escape_(datum(isoLokalno(new Date(r.resena_at)))) : '') + (r.resil ? ' · ' + escape_(r.resil) : '') : 'Odprta') + '</dd>' +
       (r.resitev ? '<dt>Rešitev</dt><dd class="rekl-besedilo">' + escape_(r.resitev) + '</dd>' : '') +
@@ -9480,6 +9107,7 @@
     });
     box.querySelectorAll('.rekl-slika').forEach(function (b) { b.addEventListener('click', async function () { var u = (await reklSlikeUrl([r.slike[+b.dataset.slika]]))[0]; if (u) window.open(u, '_blank', 'noopener'); else toast('Fotografije ni bilo mogoče odpreti.'); }); });
     var g = function (s) { return box.querySelector(s); };
+    if (g('[data-rekl-list]')) g('[data-rekl-list]').addEventListener('click', function () { arhivList(r.note_id); });
     if (g('[data-rekl-uredi]')) g('[data-rekl-uredi]').addEventListener('click', function () { reklObrazec(r, box); });
     if (g('[data-rekl-resi]')) g('[data-rekl-resi]').addEventListener('click', async function () {
       var t = await vnesiModal({ naslov: 'Označi kot rešeno', oznaka: 'Kako je bila rešena', potrdi: 'Rešeno' });
@@ -9507,6 +9135,13 @@
     if (_okno && _okno.glavaFn) oknoGlava();   // kartice se izrišejo ob zaprtju okna (rešena izgine iz »Odprte« šele takrat)
   }
   // pomanjšana fotografija (daljša stranica največ 1600 px), JPEG
+  // id, ki ga določi brskalnik: ponovljen zapis po izgubljenem odgovoru dopolni istega, ne ustvari drugega
+  function novUuid() {
+    if (crypto.randomUUID) return crypto.randomUUID();
+    var b = crypto.getRandomValues(new Uint8Array(16)); b[6] = b[6] & 15 | 64; b[8] = b[8] & 63 | 128;
+    var h = [].map.call(b, function (x) { return ('0' + x.toString(16)).slice(-2); }).join('');
+    return [h.slice(0, 8), h.slice(8, 12), h.slice(12, 16), h.slice(16, 20), h.slice(20)].join('-');
+  }
   function reklSlikaBlob(file) {
     return new Promise(function (ok, ne) {
       var img = new Image(), url = URL.createObjectURL(file);
@@ -9533,15 +9168,15 @@
     var slike = (r && r.slike || []).slice(), nove = [];
     box.innerHTML = '<div class="ur-form rekl-obr">' +
       '<label class="ur-f"><span>Stranka</span><select data-org>' + (nova ? '<option value="">Izberi stranko</option>' : '') + orgOpc + '</select></label>' +
-      '<div class="ur-grid nl-2"><label class="ur-f"><span>Datum</span><input type="date" data-datum value="' + escape_(r ? r.datum : danes10()) + '"></label>' +
+      '<div class="ur-grid nl-2 rekl-dv"><label class="ur-f"><span>Datum</span><input type="date" data-datum value="' + escape_(r ? r.datum : danes10()) + '"></label>' +
       '<label class="ur-f"><span>Vrsta</span><select data-vrsta>' + vrstaOpc + '</select></label></div>' +
       '<label class="ur-f"><span>Spremni list</span><select data-list></select></label>' +
-      '<div class="ur-grid nl-2"><label class="ur-f"><span>Artikel</span><input type="text" data-artikel list="reklArtikli" autocomplete="off" value="' + escape_(r && r.artikel || '') + '"><datalist id="reklArtikli"></datalist></label>' +
+      '<div class="ur-grid nl-2 rekl-ak"><label class="ur-f"><span>Artikel</span><input type="text" data-artikel list="reklArtikli" autocomplete="off" value="' + escape_(r && r.artikel || '') + '"><datalist id="reklArtikli"></datalist></label>' +
       '<label class="ur-f"><span>Kosi</span><input type="number" min="1" step="1" inputmode="numeric" data-kosov value="' + escape_(r && r.kosov ? String(r.kosov) : '') + '"></label></div>' +
       '<label class="ur-f"><span>Opis</span><textarea rows="3" data-opis>' + escape_(r && r.opis || '') + '</textarea></label>' +
       '<div class="ur-f"><span>Fotografije</span><div class="rekl-slike rekl-slike-ur" data-slike></div><input type="file" accept="image/*" multiple hidden data-datoteke></div>' +
       '<p class="u-sub ur-msg" data-msg role="status" aria-live="polite"></p>' +
-      '<div class="u-acts"><button type="button" data-preklici>Prekliči</button><button type="button" class="ur-save" data-shrani>' + (nova ? 'Ustvari' : 'Shrani') + '</button></div></div>';
+      '<div class="u-acts obr-akc"><button type="button" data-preklici>Prekliči</button><button type="button" class="ur-save" data-shrani>' + (nova ? 'Dodaj' : 'Shrani') + '</button></div></div>';
     var g = function (s) { return box.querySelector(s); };
     function napolniOdvisno() {   // artikli in spremni listi izbrane stranke
       var org = g('[data-org]').value;
@@ -9577,28 +9212,27 @@
         kosov: kos > 0 ? kos : null, note_id: g('[data-list]').value || null, opis: g('[data-opis]').value.trim() || null };
       btn.disabled = true; btn.classList.add('nalaga'); napakaObr(msg, '');
       try {
-        var id = r && r.id;
-        if (nova) {
-          zapis.avtor = JAZIME || null; zapis.stanje = 'odprta';
-          var ins = await sb.from('reklamacije').insert(zapis).select('id').single(); if (ins.error) throw ins.error; id = ins.data.id;
-        }
-        var nalozene = [];
+        // najprej fotografije, nato vpis v enem kosu: če slika spodleti, ne ostane pol reklamacije
+        var id = (r && r.id) || (btn._id = btn._id || novUuid()), nalozene = [];
         for (var i = 0; i < nove.length; i++) {
+          if (nove[i].pot) { nalozene.push(nove[i].pot); continue; }
           msg.textContent = 'Nalagam fotografije … ' + (i + 1) + ' / ' + nove.length;
           var blob = await reklSlikaBlob(nove[i].f), pot = 'reklamacije/' + id + '/' + Date.now().toString(36) + '-' + i + '.jpg';
           var up = await sb.storage.from('dokumenti').upload(pot, blob, { contentType: 'image/jpeg', cacheControl: '3600', upsert: false });
           if (up.error) throw up.error;
-          nalozene.push(pot);
+          nove[i].pot = pot; nalozene.push(pot);
         }
         zapis.slike = slike.concat(nalozene);
-        var upd = await sb.from('reklamacije').update(nova ? { slike: zapis.slike } : zapis).eq('id', id); if (upd.error) throw upd.error;
+        if (nova) { zapis.id = id; zapis.avtor = JAZIME || null; zapis.stanje = 'odprta'; }
+        var sh = nova ? await sb.from('reklamacije').upsert(zapis, { onConflict: 'id' }) : await sb.from('reklamacije').update(zapis).eq('id', id);
+        if (sh.error) throw sh.error;
         var odstranjene = (r && r.slike || []).filter(function (p) { return slike.indexOf(p) < 0; });
         if (odstranjene.length) { try { await sb.storage.from('dokumenti').remove(odstranjene); } catch (e2) {} }
         logDodaj('Reklamacije', nova ? 'Dodano' : 'Urejeno', (ORGIME[org] || '') + ' · ' + datum(zapis.datum) + ' · ' + reklVrsta(zapis.vrsta));
         nove.forEach(function (n) { URL.revokeObjectURL(n.url); });
         await naloziReklamacije();
         if (_okno) _okno.varuj = null;
-        if (nova) { if (_okno) oknoZapri(); toast('Reklamacija vpisana'); }
+        if (nova) { if (_okno) oknoZapri(); toast('Reklamacija je vpisana'); }
         else reklRisiPodrobno(box, id);
         reklRisi();
       } catch (e) { napakaObr(msg, napakaBesedilo(e)); btn.disabled = false; btn.classList.remove('nalaga'); }
@@ -9607,7 +9241,8 @@
       oknoOdpri(gumb, box, function () { return $('reklNovaBtn'); }, {
         ozko: true,
         glava: function () { var h = document.createElement('h3'); h.className = 'sec-h'; h.textContent = 'Nova reklamacija'; return h; },
-        varuj: 'Shrani reklamacijo?', obZaprtju: function () { box.innerHTML = ''; }
+        varuj: 'Shrani reklamacijo?', obZaprtju: function () { box.innerHTML = ''; },
+        zavrzi: function () { var odvec = nove.filter(function (n) { return n.pot; }).map(function (n) { return n.pot; }); if (odvec.length) sb.storage.from('dokumenti').remove(odvec).then(function () {}, function () {}); }
       });
     } else if (_okno) { _okno.varuj = 'Shrani spremembe?'; }
     oknoZapomni(box);
@@ -9624,7 +9259,7 @@
     pokaziNalaganje(kbox);
     const {
       data, error
-    } = await sb.from('articles').select('name').eq('org_id', MOJEPODJETJE.id).order('sort_order');
+    } = await sb.from('artikli_stranke').select('name').eq('org_id', MOJEPODJETJE.id).order('sort_order').order('id');
     if (error) {
       if (!kbox.dataset.loaded) {
         $('katalogPod').textContent = '';
@@ -9639,223 +9274,13 @@
     kbox.dataset.loaded = '1';
   }
 
-  /* ══════════ UVOZ S TABLICE ══════════
-     Aplikacija Pralnica piše JSON v mapo Documents. Tu ga preberemo in
-     prenesemo v bazo. Vsak zapis ima svoj id, ki ga shranimo kot legacy_id,
-     zato ponoven uvoz iste datoteke ne podvaja — le dopolni. */
-  let UVOZ_PODATKI = null;
-  if ($('uvozFile')) $('uvozFile').addEventListener('change', async () => {
-    const f = $('uvozFile').files[0];
-    const m = $('uvozMsg');
-    $('uvozPor').innerHTML = '';
-    UVOZ_PODATKI = null;
-    $('uvozBtn').disabled = true;
-    if (!f) return;
-    try {
-      const txt = await f.text();
-      let d = JSON.parse(txt);
-      if (d && !Array.isArray(d) && Array.isArray(d.entries)) d = d.entries;
-      if (!Array.isArray(d)) throw new Error('oblika');
-      const veljavni = d.filter(e => e && e.stevilka && e.datum);
-      if (!veljavni.length) throw new Error('prazno');
-      UVOZ_PODATKI = veljavni;
-      $('uvozBtn').disabled = false;
-      m.className = 'msg show';
-      m.textContent = f.name + ': ' + sklonListov(veljavni.length);
-    } catch (err) {
-      m.className = 'msg bad show';
-      m.textContent = err.message === 'prazno' ? 'V datoteki ni nobenega spremnega lista.' : 'To ni datoteka s spremnimi listi. Na tablici izberi pralnica_entries.json.';
-    }
-  });
-  if ($('uvozBtn')) $('uvozBtn').addEventListener('click', async () => {
-    if (!UVOZ_PODATKI) return;
-    const m = $('uvozMsg'),
-      btn = $('uvozBtn');
-    btn.disabled = true;
-    btn.textContent = 'Uvažam …';
-    m.className = 'msg show';
-    m.textContent = 'Uvažam, ne zapirajte strani …';
-    const por = {
-      listov: 0,
-      posodobljenih: 0,
-      postavk: 0,
-      novihStrank: 0,
-      novihArtiklov: 0,
-      tezav: []
-    };
-    try {
-      /* ── 1. stranke ─────────────────────────────────────────────── */
-      const poLegacy = {},
-        poImenu = {};
-      const obstojece = (await vseVrstice((o, d) => sb.from('orgs').select('id,name,legacy_id').order('id', { ascending: true }).range(o, d))).data || [];
-      (obstojece || []).forEach(o => {
-        if (o.legacy_id) poLegacy[o.legacy_id] = o.id;
-        poImenu[(o.name || '').toLowerCase()] = o.id;
-      });
-      for (const e of UVOZ_PODATKI) {
-        const lid = e.strankaId,
-          ime = (e.strankaNaziv || '').trim();
-        if (!lid || poLegacy[lid]) continue;
-        if (ime && poImenu[ime.toLowerCase()]) {
-          poLegacy[lid] = poImenu[ime.toLowerCase()];
-          continue;
-        }
-        const {
-          data: nova,
-          error
-        } = await sb.from('orgs').insert({
-          name: ime || lid,
-          legal_name: e.strankaPodjetje || null,
-          address: e.strankaNaslov || null,
-          vat_id: e.strankaDavcna || null,
-          legacy_id: lid
-        }).select('id').single();
-        if (error) {
-          por.tezav.push('stranke ' + ime + ' ni bilo mogoče dodati');
-          continue;
-        }
-        poLegacy[lid] = nova.id;
-        poImenu[(ime || '').toLowerCase()] = nova.id;
-        por.novihStrank++;
-      }
-
-      /* ── 2. artikli ─────────────────────────────────────────────── */
-      const artPoOrg = {};
-      const vsiArt = (await vseVrstice((o, d) => sb.from('articles').select('id,org_id,name,legacy_id').order('id', { ascending: true }).range(o, d))).data || [];
-      (vsiArt || []).forEach(a => {
-        artPoOrg[a.org_id] = artPoOrg[a.org_id] || {
-          legacy: {},
-          ime: {}
-        };
-        if (a.legacy_id) artPoOrg[a.org_id].legacy[a.legacy_id] = a.id;
-        artPoOrg[a.org_id].ime[(a.name || '').toLowerCase()] = a.id;
-      });
-      const manjkajoci = [];
-      for (const e of UVOZ_PODATKI) {
-        const org = poLegacy[e.strankaId];
-        if (!org) continue;
-        artPoOrg[org] = artPoOrg[org] || {
-          legacy: {},
-          ime: {}
-        };
-        for (const p of e.postavke || []) {
-          const ime = (p.naziv || '').trim();
-          if (!ime) continue;
-          const naslo = p.id && artPoOrg[org].legacy[p.id] || artPoOrg[org].ime[ime.toLowerCase()];
-          if (!naslo && !manjkajoci.some(x => x.org_id === org && x.name === ime)) {
-            manjkajoci.push({
-              org_id: org,
-              name: ime,
-              legacy_id: p.id || null,
-              sort_order: 999
-            });
-          }
-        }
-      }
-      for (let i = 0; i < manjkajoci.length; i += 200) {
-        const {
-          data,
-          error
-        } = await sb.from('articles').insert(manjkajoci.slice(i, i + 200)).select('id,org_id,name,legacy_id');
-        if (error) {
-          por.tezav.push('nekaj artiklov ni bilo mogoče dodati: ' + error.message);
-          break;
-        }
-        (data || []).forEach(a => {
-          artPoOrg[a.org_id].ime[(a.name || '').toLowerCase()] = a.id;
-          if (a.legacy_id) artPoOrg[a.org_id].legacy[a.legacy_id] = a.id;
-        });
-        por.novihArtiklov += (data || []).length;
-      }
-
-      /* ── 3. spremni listi ───────────────────────────────────────── */
-      const ze = (await vseVrstice((o, d) => sb.from('delivery_notes').select('id,legacy_id').order('id', { ascending: true }).range(o, d))).data || [];
-      const zeIma = {};
-      (ze || []).forEach(n => {
-        if (n.legacy_id) zeIma[n.legacy_id] = n.id;
-      });
-      for (const e of UVOZ_PODATKI) {
-        const org = poLegacy[e.strankaId];
-        if (!org) {
-          por.tezav.push('list ' + e.stevilka + ': stranke ni bilo mogoče najti');
-          continue;
-        }
-        const del = String(e.stevilka).split('/');
-        const seq = parseInt(del[0], 10);
-        const leto = parseInt(del[1], 10) || new Date(e.datum).getFullYear();
-        if (!seq) {
-          por.tezav.push('list ' + e.stevilka + ': številke ni bilo mogoče razbrati');
-          continue;
-        }
-        const vrstica = {
-          org_id: org,
-          doc_year: leto,
-          doc_seq: seq,
-          doc_date: e.datum,
-          issued_name: e.izdal || null,
-          weight_kg: e.kg || null,
-          transport: e.prevoz === 'izredni' ? 'izredni' : 'redni',
-          source: 'tablet',
-          legacy_id: e.id || e.stevilka + '@' + e.datum
-        };
-        const post = (e.postavke || []).filter(p => p && p.naziv).map(p => ({
-          article_id: p.id && artPoOrg[org].legacy[p.id] || artPoOrg[org].ime[(p.naziv || '').trim().toLowerCase()] || null,
-          article_name: p.naziv,
-          pieces: Number(p.kosov) || 0
-        }));
-        // list in postavke v eni transakciji (65_shrani_list.sql)
-        const obstaja = !!zeIma[vrstica.legacy_id];
-        const { error } = await sb.rpc('app_shrani_list', { p_id: zeIma[vrstica.legacy_id] || null, p_list: vrstica, p_postavke: post, p_tudi_potrjen: true });
-        if (error) {
-          por.tezav.push('list ' + e.stevilka + ': ' + (/duplicate|unique/i.test(error.message) ? 'številka ' + seq + '/' + leto + ' je v bazi že zasedena' : error.message));
-          continue;
-        }
-        if (obstaja) { pozabiPostavke(); por.posodobljenih++; } else por.listov++;
-        por.postavk += post.length;
-      }
-
-      /* ── 4. poročilo ────────────────────────────────────────────── */
-      m.className = 'msg show';
-      m.textContent = 'Uvoz je končan.';
-      $('uvozPor').innerHTML = '<div class="por">' + [['Novih spremnih listov', por.listov], ['Posodobljenih', por.posodobljenih], ['Postavk', por.postavk], ['Novih strank', por.novihStrank], ['Novih artiklov', por.novihArtiklov]].map(([k, v]) => `<div class="por-v"><span>${k}</span><b>${stevilo(v)}</b></div>`).join('') + (por.tezav.length ? '<div class="por-op"><b>Preskočeno (' + por.tezav.length + '):</b><br>' + por.tezav.slice(0, 12).map(escape_).join('<br>') + (por.tezav.length > 12 ? '<br>… in še ' + (por.tezav.length - 12) : '') + '</div>' : '<div class="por-op">Brez težav — vsi zapisi so prišli skozi.</div>') + '</div>';
-      ARTSTEVILO = {};
-      await naloziListe();
-      const {
-        data: sveze
-      } = await vseVrstice(function (a, b) { return sb.from('orgs').select('id,name,legal_name,address,vat_id,sort_order').is('deleted_at', null).order('name').range(a, b); });   // brez strank iz koša (kot ob zagonu)
-      ORGSEZNAM = sveze || ORGSEZNAM;
-      ORGIME = {};
-      ORGSEZNAM.forEach(o => {
-        ORGIME[o.id] = o.name;
-      });
-    } catch (err) {
-      m.className = 'msg bad show';
-      m.textContent = 'Uvoz se je ustavil: ' + (err.message || err);
-    }
-    btn.disabled = false;
-    btn.textContent = 'Uvozi';
-  });
-
-
   /* ══════════ APLIKACIJA ZA TABLICO ══════════
      Namestitveni paket leži poleg spletne različice, ne v kodi portala.
      Če ga še ni, to tu tudi piše — namesto strani 404. */
   // ?v= ob vsaki novi različici aplikacije (aplikacija/zgradi.py): brskalnik in predpomnilnik vzameta nov paket.
-  var APK_POT = 'tablica/Pralnica-sync.apk?v=11.13';
-  var RFID_APK_POT = 'rfid/SmartClean-RFID.apk?v=1.9';   // aplikacija-rfid/zgradi.py (VERZIJA)
+  var APK_POT = 'tablica/Pralnica-sync.apk?v=11.14';
+  var RFID_APK_POT = 'rfid/SmartClean-RFID.apk?v=1.10';   // aplikacija-rfid/zgradi.py (VERZIJA)
 
-  function wirePwa(scope) {
-    var pb = (scope || document).querySelector('#pwaInstall');
-    if (!pb) return;
-    if (_pwaPrompt) pb.style.display = '';
-    pb.addEventListener('click', async function () {
-      if (!_pwaPrompt) return;
-      _pwaPrompt.prompt();
-      try { await _pwaPrompt.userChoice; } catch (e) {}
-      _pwaPrompt = null;
-      pb.style.display = 'none';
-    });
-  }
   function risiAplikacijo() {
     var p = document.getElementById('apkPanel');
     if (!p) return;
@@ -9871,6 +9296,7 @@
       vrsta('', 'Spletna aplikacija', '', '<a class="btn btn-alt btn-narrow" href="mobile/" target="_blank" rel="noopener" aria-label="Odpri spletno aplikacijo">Odpri</a>') +
       vrsta('apkTablet', 'Tablica (Android)', ver(APK_POT), prenesi(url, 'aplikacijo za tablico')) +
       (sme('cipi', 'r') ? vrsta('apkRfid', 'SmartClean RFID (Android)', ver(RFID_APK_POT), prenesi(rfidUrl, 'SmartClean RFID')) : '') +
+      vrsta('', 'Dostava', '', '<a class="btn btn-alt btn-narrow" href="https://dostava.smartclean.si" target="_blank" rel="noopener" aria-label="Odpri aplikacijo Dostava">Odpri</a>') +
       '</div>';
 
     // Gumb »Prenesi« je viden TAKOJ (skupaj z ostalimi); velikost (MB) se le pripiše, ko HEAD odgovori.
@@ -9897,6 +9323,9 @@
      Videz: kartice z naslovnico kot drugod (slika = predogled, ostalo = vrsta na sivi podlagi), datoteka se odpre
      v oknu (predogled, podatki, dejanja). Pot mape je v naslovu strani (#dokumenti/Mapa/Podmapa) — nazaj deluje. */
   var DOKUMENTI = null, _dokPot = '', _dokNalagam = false, _dokVKosu = false;
+  // .in() z dolgim seznamom preseže dovoljeno dolžino naslova: po 100 naenkrat. Vrne napako ali null.
+  async function poKosih(ids, delaj) { for (var i = 0; i < ids.length; i += 100) { var r = await delaj(ids.slice(i, i + 100)); if (r && r.error) return r.error; } return null; }
+  function dokVpisi(r) { DOKUMENTI = [r].concat(DOKUMENTI || []); }   // seznam se morda še ni naložil
   var DOK_URL = {}, DOK_URL_DO = {};   // podpisane povezave (le za prikazane slike) in njihov iztek
   var DOK_MAX_MB = 25;
   var DOK_DOVOLJENE = ['pdf', 'doc', 'docx', 'xls', 'xlsx', 'csv', 'jpg', 'jpeg', 'png', 'gif', 'webp', 'heic', 'heif'];
@@ -9916,18 +9345,21 @@
   function dokHash(pot) { return '#dokumenti' + (pot ? '/' + pot.split('/').map(encodeURIComponent).join('/') : ''); }
   function dokPojdi(pot, zamenjaj) {
     _dokPot = pot || ''; _dokVKosu = false;
-    try { history[zamenjaj ? 'replaceState' : 'pushState'](null, '', dokHash(_dokPot)); } catch (e) {}
+    if (!zamenjaj && !zgoVnos()) try { history.replaceState({ y: window.scrollY }, ''); } catch (e) {}   // Nazaj se vrne na isto mesto
+    zgoNaslov(dokHash(_dokPot), !zamenjaj);
     if ($('dokIsci')) $('dokIsci').value = '';
     dokRisi(); window.scrollTo(0, 0);
   }
-  window.addEventListener('popstate', function () {
+  // Nazaj/Naprej med mapami
+  function dokIzNaslova(st) {
     var p = dokPotIzHash(); if (p == null) return;
     var sec = $('sec-dokumenti');
     if (!sec || sec.classList.contains('hidden')) { if (sec && sme('dokumenti', 'r')) { _dokZacetnaPot = p; pojdi('dokumenti'); } return; }
-    if (_okno) oknoZapri(true);
+    if (p === _dokPot && !_dokVKosu) return;
     dokZapriMeni();
     _dokPot = p; _dokVKosu = false; if ($('dokKosPov')) $('dokKosPov').hidden = !sme('dokumenti', 'x'); dokRisi();
-  });
+    window.scrollTo(0, (st && st.y) || 0);
+  }
 
   function dokImeRow(r) { return r.ime || r.opomba || (r.storage_path ? r.storage_path.split('/').pop().replace(/^\d+_/, '') : 'datoteka'); }
   function dokPotMape(r) { return (r.mapa ? r.mapa + '/' : '') + dokImeRow(r); }
@@ -9974,8 +9406,8 @@
     var w = sme('dokumenti', 'w'), x = sme('dokumenti', 'x');
     ['dokNovaMapa', 'dokNaloziBtn', 'dokSkenirajBtn'].forEach(function (id) { var b = $(id); if (b) b.hidden = !w; });
     if ($('dokKosPov')) $('dokKosPov').hidden = !x;
-    if (!prednalozi && _dokZacetnaPot != null) { _dokPot = _dokZacetnaPot; _dokZacetnaPot = null; try { history.replaceState(null, '', dokHash(_dokPot)); } catch (e) {} }
-    else if (!prednalozi) { var hp = dokPotIzHash(); if (hp != null && hp !== _dokPot) _dokPot = hp; else if (hp == null) try { history.replaceState(null, '', dokHash(_dokPot)); } catch (e) {} }
+    if (!prednalozi && _dokZacetnaPot != null) { _dokPot = _dokZacetnaPot; _dokZacetnaPot = null; zgoNaslov(dokHash(_dokPot)); }
+    else if (!prednalozi) { var hp = dokPotIzHash(); if (hp != null && hp !== _dokPot) _dokPot = hp; else if (hp == null) zgoNaslov(dokHash(_dokPot)); }
     if (DOKUMENTI && !prednalozi && !_dokVKosu) dokRisi();
     var gen = ++_dokGen, res;
     try {
@@ -9987,7 +9419,7 @@
     if (gen !== _dokGen) return;
     if (res.error) {
       if (!DOKUMENTI && !prednalozi) {
-        box.innerHTML = '<div class="rows"><div class="empty"><h3>Nalaganje ni uspelo</h3><p class="u-sub">' + escape_(napakaBesedilo(res.error)) + '</p><button type="button" class="btn ghost" data-dok-ponovi style="margin-top:14px">Poskusi znova</button></div></div>';
+        box.innerHTML = '<div class="rows"><div class="empty"><h3>Nalaganje ni uspelo</h3><p class="u-sub">' + escape_(napakaKratko(res.error)) + '</p><button type="button" class="btn ghost" data-dok-ponovi style="margin-top:14px">Poskusi znova</button></div></div>';
         var pb = box.querySelector('[data-dok-ponovi]'); if (pb) pb.addEventListener('click', function () { risiDokumenti(); });
       }
       return;
@@ -10233,7 +9665,7 @@
     if (e) { toast(napakaBesedilo(e)); return; }
     var stariPot = dokPotMape(r);
     r.ime = novo;
-    if (r.je_mapa) { var nov = dokPotMape(r); dokOtroci({ id: r.id, mapa: r.mapa, ime: staro }).forEach(function (c) { c.mapa = nov + (c.mapa || '').slice(stariPot.length); }); if (_dokPot === stariPot || _dokPot.indexOf(stariPot + '/') === 0) { _dokPot = nov + _dokPot.slice(stariPot.length); try { history.replaceState(null, '', dokHash(_dokPot)); } catch (er) {} } }
+    if (r.je_mapa) { var nov = dokPotMape(r); dokOtroci({ id: r.id, mapa: r.mapa, ime: staro }).forEach(function (c) { c.mapa = nov + (c.mapa || '').slice(stariPot.length); }); if (_dokPot === stariPot || _dokPot.indexOf(stariPot + '/') === 0) { _dokPot = nov + _dokPot.slice(stariPot.length); zgoNaslov(dokHash(_dokPot)); } }
     logDodaj('Dokumenti', 'Preimenovano', '»' + staro + '« → »' + novo + '«');
     dokRisi(); toast('Preimenovano');
   }
@@ -10254,15 +9686,9 @@
       back.innerHTML = '<div class="sc-modal dk-izbira" role="dialog" aria-modal="true" aria-label="' + escape_(naslov) + '"><h4>' + escape_(naslov) + '</h4>' +
         '<div class="dk-mape" role="listbox">' + mape.map(function (m) { return '<button type="button" role="option" class="dk-mapa-i' + (m.pot === privzeta ? ' on' : '') + '" aria-selected="' + (m.pot === privzeta) + '" data-pot="' + escape_(m.pot) + '">' + IKO_MAPA + '<span>' + escape_(m.label) + '</span></button>'; }).join('') + '</div>' +
         '<div class="sc-modal-acts"><button type="button" class="sc-modal-btn ghost" data-no>Prekliči</button><button type="button" class="sc-modal-btn primary" data-yes>' + escape_(potrdi) + '</button></div></div>';
-      document.body.appendChild(back); _modalA11y(back); requestAnimationFrame(function () { back.classList.add('show'); });
-      var izbrano = privzeta == null ? '' : privzeta, done = false;
-      function zapri(v) { if (done) return; done = true; back.classList.remove('show'); document.removeEventListener('keydown', onk, true); setTimeout(function () { back.remove(); }, 180); _modalVrniFokus(); resolve(v); }
-      function onk(e) { if (e.key === 'Escape') { e.stopPropagation(); zapri(null); } }
-      back.querySelectorAll('.dk-mapa-i').forEach(function (b) { b.addEventListener('click', function () { izbrano = b.dataset.pot; back.querySelectorAll('.dk-mapa-i').forEach(function (x) { var on = x === b; x.classList.toggle('on', on); x.setAttribute('aria-selected', on); }); }); b.addEventListener('dblclick', function () { zapri(b.dataset.pot); }); });
-      back.querySelector('[data-no]').addEventListener('click', function () { zapri(null); });
-      back.querySelector('[data-yes]').addEventListener('click', function () { zapri(izbrano); });
-      back.addEventListener('click', function (e) { if (e.target === back) zapri(null); });
-      document.addEventListener('keydown', onk, true);
+      var izbrano = privzeta == null ? '' : privzeta, izid = null, zapriOkno = obrazecOkno(back, function () { resolve(izid); });
+      back.querySelectorAll('.dk-mapa-i').forEach(function (b) { b.addEventListener('click', function () { izbrano = b.dataset.pot; back.querySelectorAll('.dk-mapa-i').forEach(function (x) { var on = x === b; x.classList.toggle('on', on); x.setAttribute('aria-selected', on); }); }); b.addEventListener('dblclick', function () { izid = b.dataset.pot; zapriOkno(); }); });
+      back.querySelector('[data-yes]').addEventListener('click', function () { izid = izbrano; zapriOkno(); });
       var prvi = back.querySelector('.dk-mapa-i.on') || back.querySelector('.dk-mapa-i');
       setTimeout(function () { if (prvi) { prvi.focus({ preventScroll: true }); prvi.scrollIntoView({ block: 'nearest' }); } }, 60);
     });
@@ -10290,11 +9716,11 @@
         var cp = await sb.storage.from('dokumenti').copy(r.storage_path, pot); if (cp.error) throw cp.error;
         var ins = await sb.from('documents').insert({ mapa: cilj, ime: ime, storage_path: pot, mime: r.mime || '', velikost: r.velikost || null, je_mapa: false }).select('id,mapa,ime,storage_path,mime,velikost,je_mapa,zaklenjeno,created_at').single();
         if (ins.error) { try { await sb.storage.from('dokumenti').remove([pot]); } catch (e2) {} throw ins.error; }
-        DOKUMENTI.unshift(ins.data);
+        dokVpisi(ins.data);
       } else {
         var im = await sb.from('documents').insert({ mapa: cilj, ime: ime, je_mapa: true, storage_path: '' }).select('id,mapa,ime,je_mapa,storage_path,zaklenjeno,created_at').single();
         if (im.error) throw im.error;
-        DOKUMENTI.unshift(im.data);
+        dokVpisi(im.data);
         var stari = dokPotMape(r), novi = dokPotMape(im.data);
         var neposredni = (DOKUMENTI || []).filter(function (x) { return x.id !== im.data.id && (x.mapa || '') === stari; });
         for (var i = 0; i < neposredni.length; i++) await dokKopirajV(neposredni[i], novi, (globina || 0) + 1);
@@ -10305,18 +9731,19 @@
   async function dokIzbrisi(r) {
     if (!sme('dokumenti', 'x')) return;
     if (dokZaklenjen(r)) { toast(r.je_mapa && r.zaklenjeno ? 'Mapa je zaklenjena.' : 'Element je v zaklenjeni mapi.'); return; }
+    if (r.je_mapa) await risiDokumenti(true);
     var otroci = r.je_mapa ? dokOtroci(r) : [];
     var ok = await potrdiModal({ naslov: r.je_mapa ? 'Izbriši mapo?' : 'Izbriši datoteko?', sporocilo: dokImeRow(r) + (otroci.length ? ' · z vso vsebino (' + stevilo(otroci.length) + ')' : '') + '\n\nObnoviš jo lahko 30 dni.', potrdi: 'Izbriši', nevarno: true });
     if (!ok) return;
     var ids = [r.id].concat(otroci.map(function (c) { return c.id; })), kdaj = new Date().toISOString();
-    var u = await sb.from('documents').update({ deleted_at: kdaj }).in('id', ids);
-    if (u.error) { toast(napakaBesedilo(u.error)); return; }
-    DOKUMENTI = DOKUMENTI.filter(function (x) { return ids.indexOf(x.id) < 0; });
+    var u = await poKosih(ids, function (k) { return sb.from('documents').update({ deleted_at: kdaj }).in('id', k); });
+    if (u) { toast(napakaBesedilo(u)); risiDokumenti(); return; }
+    DOKUMENTI = (DOKUMENTI || []).filter(function (x) { return ids.indexOf(x.id) < 0; });
     logDodaj('Dokumenti', 'Izbrisano', '»' + dokPotMape(r) + '«' + (otroci.length ? ' z vsebino (' + otroci.length + ')' : ''));
     dokRisi();
     toast(r.je_mapa ? 'Mapa je izbrisana' : 'Datoteka je izbrisana', { besedilo: 'Razveljavi', ob: async function () {
-      var o = await sb.from('documents').update({ deleted_at: null }).in('id', ids).eq('deleted_at', kdaj);
-      if (o.error) { toast(napakaBesedilo(o.error)); return; }
+      var o = await poKosih(ids, function (k) { return sb.from('documents').update({ deleted_at: null }).in('id', k).eq('deleted_at', kdaj); });
+      if (o) { toast(napakaBesedilo(o)); risiDokumenti(); return; }
       await risiDokumenti(); toast(r.je_mapa ? 'Mapa je obnovljena' : 'Datoteka je obnovljena');
     } });
   }
@@ -10326,7 +9753,7 @@
     var box = $('dokList'); if (!box || !sme('dokumenti', 'x')) return;
     _dokVKosu = true;
     var mejnik = new Date(Date.now() - 30 * 864e5).toISOString();
-    var q = await vseVrstice(function (a, b) { return sb.from('documents').select('id,ime,mapa,storage_path,je_mapa,deleted_at,velikost,mime').not('deleted_at', 'is', null).gte('deleted_at', mejnik).order('deleted_at', { ascending: false }).range(a, b); });
+    var q = await vseVrstice(function (a, b) { return sb.from('documents').select('id,ime,mapa,storage_path,je_mapa,deleted_at,velikost,mime').not('deleted_at', 'is', null).gte('deleted_at', mejnik).order('deleted_at', { ascending: false }).order('id').range(a, b); });
     if ($('dokPot')) $('dokPot').hidden = true;
     if ($('dokKosPov')) $('dokKosPov').hidden = true;
     var arr = q.error ? [] : (q.data || []), skupine = {};
@@ -10366,8 +9793,8 @@
       if (e) { toast(napakaBesedilo(e)); return; }
       obstojece[p] = 1;
     }
-    var u = await sb.from('documents').update({ deleted_at: null }).in('id', g.map(function (d) { return d.id; }));
-    if (u.error) { toast(u.error.code === '23505' ? 'V mapi že obstaja element z enakim imenom. Najprej ga preimenuj.' : napakaBesedilo(u.error)); return; }
+    var u = await poKosih(g.map(function (d) { return d.id; }), function (k) { return sb.from('documents').update({ deleted_at: null }).in('id', k); });
+    if (u) { toast(u.code === '23505' ? 'V mapi že obstaja element z enakim imenom. Najprej ga preimenuj.' : napakaBesedilo(u)); return; }
     logDodaj('Dokumenti', 'Obnovljeno', '»' + dokPotMape(glava) + '«');
     toast(glava.je_mapa ? 'Mapa je obnovljena' : 'Datoteka je obnovljena');
     var zadnji = kosZadnji($('dokList')); await risiDokumenti(true);
@@ -10377,8 +9804,8 @@
     if (!g.length) return;
     var ok = await potrdiModal({ naslov: g[0].je_mapa ? 'Dokončno izbriši mapo?' : 'Dokončno izbriši datoteko?', sporocilo: dokImeRow(g[0]) + (g.length > 1 ? ' · z vso vsebino' : '') + '\n\nTega ni mogoče razveljaviti.', potrdi: 'Izbriši', nevarno: true });
     if (!ok) return;
-    var d = await sb.from('documents').delete().in('id', g.map(function (x) { return x.id; }));   // najprej zapis, nato datoteke
-    if (d.error) { toast(napakaBesedilo(d.error)); return; }
+    var d = await poKosih(g.map(function (x) { return x.id; }), function (k) { return sb.from('documents').delete().in('id', k); });   // najprej zapis, nato datoteke
+    if (d) { toast(napakaBesedilo(d)); dokKos(); return; }
     var poti = g.map(function (x) { return x.storage_path; }).filter(Boolean);
     if (poti.length) { try { await sb.storage.from('dokumenti').remove(poti); } catch (e) {} }
     logDodaj('Dokumenti', 'Dokončno izbrisano', '»' + dokPotMape(g[0]) + '«');
@@ -10415,13 +9842,13 @@
 
   async function dokNovaMapa() {
     if (!sme('dokumenti', 'w')) return;
-    var vnos = await vnesiModal({ naslov: 'Nova mapa', oznaka: 'Ime', potrdi: 'Ustvari', preveri: function (v) { return v ? '' : 'Vpiši ime.'; } });
+    var vnos = await vnesiModal({ naslov: 'Nova mapa', oznaka: 'Ime', potrdi: 'Dodaj', preveri: function (v) { return v ? '' : 'Vpiši ime.'; } });
     if (vnos == null) return;
     var ime = dokPocistiIme(vnos); if (!ime) { toast('Vpiši ime mape.'); return; }
     if (dokObstaja(ime, _dokPot, true)) { toast('Mapa s tem imenom že obstaja.'); return; }
     var ins = await sb.from('documents').insert({ mapa: _dokPot, ime: ime, je_mapa: true, storage_path: '' }).select('id,mapa,ime,je_mapa,storage_path,zaklenjeno,created_at').single();
     if (ins.error) { toast(napakaBesedilo(ins.error)); return; }
-    DOKUMENTI.unshift(ins.data); logDodaj('Dokumenti', 'Nova mapa', '»' + dokPotMape(ins.data) + '«');
+    dokVpisi(ins.data); logDodaj('Dokumenti', 'Nova mapa', '»' + dokPotMape(ins.data) + '«');
     dokRisi();
   }
 
@@ -10449,7 +9876,7 @@
       back.innerHTML = '<div class="sc-modal" role="dialog" aria-modal="true"><h4>»' + escape_(ime) + '« že obstaja</h4><div class="sc-modal-acts" style="flex-wrap:wrap;justify-content:flex-end"><button type="button" class="sc-modal-btn ghost" data-x>Preskoči</button><button type="button" class="sc-modal-btn ghost" data-novo>Shrani kot novo</button><button type="button" class="sc-modal-btn primary" data-pos>Zamenjaj</button></div></div>';
       document.body.appendChild(back); _modalA11y(back); requestAnimationFrame(function () { back.classList.add('show'); });
       var done = false;
-      function zapri(v) { if (done) return; done = true; back.classList.remove('show'); document.removeEventListener('keydown', onKey, true); setTimeout(function () { back.remove(); }, 180); _modalVrniFokus(); resolve(v); }
+      function zapri(v) { if (done) return; done = true; back.classList.remove('show'); document.removeEventListener('keydown', onKey, true); setTimeout(function () { back.remove(); }, 180); _modalVrniFokus(back); resolve(v); }
       function onKey(e) { if (e.key === 'Escape') { e.stopPropagation(); zapri(null); } }
       back.querySelector('[data-x]').addEventListener('click', function () { zapri(null); });
       back.querySelector('[data-novo]').addEventListener('click', function () { zapri('novo'); });
@@ -10502,7 +9929,7 @@
             var stara = posodobi.storage_path;
             Object.assign(posodobi, res.data);
             if (stara) { try { await sb.storage.from('dokumenti').remove([stara]); } catch (e3) {} delete DOK_URL[stara]; }
-          } else DOKUMENTI.unshift(res.data);
+          } else dokVpisi(res.data);
           n++;
           logDodaj('Dokumenti', posodobi ? 'Zamenjano' : 'Naloženo', '»' + (cilj ? cilj + '/' : '') + ime + '« · ' + dokVelikost(blob.size));
         } catch (e) { napake.push(ime + ' (' + napakaBesedilo(e).replace(/\.$/, '').toLowerCase() + ')'); }
@@ -10548,16 +9975,13 @@
       '<div class="sken-add-row"><button type="button" class="cgrp-btn ghost" id="skenDodaj">' + IKO_KAMERA + 'Slikaj stran</button><button type="button" class="cgrp-btn ghost" id="skenIzDat">' + IKO_NALOZI + 'Iz datotek</button></div>' +
       '<div class="sken-polja"><label class="ur-f"><span>Ime</span><input type="text" class="sc-modal-input" id="skenIme" value="Račun ' + escape_(datum(danes10())) + '"></label>' +
       '<label class="ur-f"><span>Mapa</span><select id="skenMapa">' + mape.map(function (m) { return '<option value="' + escape_(m.pot) + '"' + (m.pot === _dokPot ? ' selected' : '') + '>' + escape_(m.label) + '</option>'; }).join('') + '</select></label></div>' +
-      '<div class="sc-modal-acts"><button type="button" class="sc-modal-btn ghost" id="skenPreklici">Prekliči</button><button type="button" class="sc-modal-btn primary" id="skenShrani" disabled>Shrani PDF</button></div></div>';
-    document.body.appendChild(back); _modalA11y(back); requestAnimationFrame(function () { back.classList.add('show'); });
-    var zaprto = false;
-    function zapri() { if (zaprto) return; zaprto = true; _modalVrniFokus(); back.classList.remove('show'); document.removeEventListener('keydown', onk, true); if (kam) kam.onchange = null; if (lib) lib.onchange = null; setTimeout(function () { back.remove(); }, 180); _skenSlike = []; }
-    async function zapriVprasaj() { if (!_skenSlike.length || await potrdiModal({ naslov: 'Zavrzi skene?', sporocilo: 'Zajete strani (' + _skenSlike.length + ') se ne shranijo.', potrdi: 'Zavrzi', preklici: 'Nazaj', nevarno: true })) zapri(); }
-    function onk(e) { if (e.key === 'Escape' && !document.querySelector('.sc-modal-back:not(.sken-back)')) { e.stopPropagation(); zapriVprasaj(); } }
+      '<div class="sc-modal-acts"><button type="button" class="sc-modal-btn ghost" data-no>Prekliči</button><button type="button" class="sc-modal-btn primary" id="skenShrani" disabled>Shrani PDF</button></div></div>';
+    var zapri = obrazecOkno(back, function () { if (kam) kam.onchange = null; if (lib) lib.onchange = null; _skenSlike = []; });
+    back._koncaj = async function () { if (!_skenSlike.length || await potrdiModal({ naslov: 'Zavrzi zajete strani?', potrdi: 'Zavrzi', preklici: 'Nazaj', nevarno: true })) zapri(); };
     async function dodaj(files) {
       var arr = Array.prototype.slice.call(files || []), napak = 0;
       for (var i = 0; i < arr.length; i++) { var u = await dokSkenSlika(arr[i]); if (u) _skenSlike.push(u); else napak++; }
-      if (napak) toast(napak === 1 ? 'Slike ni bilo mogoče prebrati.' : napak + ' slik ni bilo mogoče prebrati.');
+      if (napak) toast('Ni bilo mogoče prebrati: ' + sklonSlik(napak));
       osvezi();
     }
     function osvezi() {
@@ -10573,9 +9997,6 @@
     back.querySelector('#skenIzDat').addEventListener('click', function () { if (lib) { lib.value = ''; lib.click(); } });
     if (kam) kam.onchange = function () { dodaj(this.files); this.value = ''; };
     if (lib) lib.onchange = function () { dodaj(this.files); this.value = ''; };
-    back.querySelector('#skenPreklici').addEventListener('click', zapriVprasaj);
-    back.addEventListener('click', function (e) { if (e.target === back) zapriVprasaj(); });
-    document.addEventListener('keydown', onk, true);
     back.querySelector('#skenShrani').addEventListener('click', async function () {
       var btn = this; if (!_skenSlike.length) return;
       var ime = dokPocistiIme(back.querySelector('#skenIme').value) || 'Račun'; if (!/\.pdf$/i.test(ime)) ime += '.pdf';
@@ -10589,7 +10010,7 @@
         if (up.error) throw up.error;
         var ins = await sb.from('documents').insert({ mapa: cilj, ime: ime, storage_path: pot, mime: 'application/pdf', velikost: blob.size, je_mapa: false }).select('id,mapa,ime,storage_path,mime,velikost,je_mapa,zaklenjeno,created_at').single();
         if (ins.error) { try { await sb.storage.from('dokumenti').remove([pot]); } catch (e2) {} throw ins.error; }
-        DOKUMENTI.unshift(ins.data); logDodaj('Dokumenti', 'Skenirano', '»' + (cilj ? cilj + '/' : '') + ime + '« · ' + _skenSlike.length + ' str.');
+        dokVpisi(ins.data); logDodaj('Dokumenti', 'Skenirano', '»' + (cilj ? cilj + '/' : '') + ime + '« · ' + _skenSlike.length + ' str.');
         zapri(); dokPojdi(cilj); toast('Shranjeno: ' + ime);
       } catch (e) { btn.disabled = false; btn.textContent = 'Shrani PDF'; toast(napakaBesedilo(e)); }
     });
@@ -10611,53 +10032,14 @@
   } }
 
   /* ══════════ ČIPI (UHF RFID) — perilo s čipi ══════════
-     Kos perila = čip (EPC) pri stranki + artikel te stranke (72_rfid.sql). Čitalec (Chainway C72 z aplikacijo
-     Keyboard Emulator, R1 na računalniku) vtipka EPC in Enter v polje za skeniranje.
-     Oddaja / Prevzem: skeniraš vse naenkrat (lahko več strank); portal kose razvrsti po strankah, Potrdi jih
-     zabeleži in pri oddaji vsaki stranki sam ustvari spremni list (rfid_potrdi — ena transakcija, ključ
-     potrditve prepreči dvojne liste). Označi: čipi izbrane stranke dobijo artikel. Kosi: pregled stranke.
-     V portalu sta od 4.94 le Evidenca (kosi) in Označi: oddajo in prevzem skenira aplikacija na C72.
-     Skeniranje se hrani na napravi — osvežitev strani ga ne izgubi. */
-  var RF = { org: null, nacin: 'kosi', idx: {}, vprasan: {}, sken: [], skenSet: {}, kljuc: null, art: '', arts: [], kosi: null, gen: 0, rezultat: null,
-    izlocene: {}, vkl: { prest: false, drugje: false }, isciGen: 0, isciNapake: 0, oznacujem: false, potrjujem: false };
-  try {
-    RF.org = localStorage.getItem('sc-rfid-org') || null;
-    if (localStorage.getItem('sc-rfid-nacin') !== 'kosi') localStorage.setItem('sc-rfid-nacin', 'kosi');   // portal ima le Evidenco (od 5.04)
-    var _rfs = JSON.parse(localStorage.getItem('sc-rfid-sken') || 'null');
-    if (_rfs && Array.isArray(_rfs.sken)) { RF.sken = _rfs.sken.filter(function (e) { return /^[0-9A-F]{8,64}$/.test(e); }); RF.kljuc = _rfs.kljuc || null; RF.sken.forEach(function (e) { RF.skenSet[e] = 1; }); if (_rfs.izlocene) RF.izlocene = _rfs.izlocene; }
-  } catch (e) {}
-  // Od 5.04 le Evidenca: čipe označuje aplikacija na C72 (namizni čitalec R1 je bil vrnjen, brez njega Označi v portalu ni uporaben).
-  // Koda za Označi, Oddajo in Prevzem ostaja, a ni dosegljiva.
-  var RF_NACINI = [['kosi', 'Evidenca']];
+     Kos perila = čip (EPC) pri stranki + artikel te stranke (72_rfid.sql). Čipe označuje in skenira samo
+     aplikacija na C72 (rfid/); portal pokaže, kje je perilo, in dovoli dejanja na posameznem kosu. */
+  var RF = { org: null, arts: [], kosi: null, gen: 0, poSpremembi: null };   // odprta stranka v Perilu
+  try { ['sc-rfid-org', 'sc-rfid-nacin', 'sc-rfid-sken'].forEach(function (k) { localStorage.removeItem(k); }); } catch (e) {}   // ostanek skeniranja v portalu (do 5.04)
   var RF_PRALNICA_DNI = 3, RF_NEVIDEN_DNI = 45;   // pogrešan: v pralnici dlje kot 3 dni ali 45 dni brez skeniranja
 
-  function rfEpc(s) { var e = String(s || '').replace(/[^0-9A-Fa-f]/g, '').toUpperCase(); return /^[0-9A-F]{8,64}$/.test(e) ? e : null; }
   function rfKratko(epc) { return '…' + String(epc || '').slice(-8); }
   function rfDatum(ts) { return ts ? datum(isoLokalno(new Date(ts))) : ''; }
-  function rfKljuc() { try { return crypto.randomUUID(); } catch (e) { return 'xxxxxxxx-xxxx-4xxx-8xxx-xxxxxxxxxxxx'.replace(/x/g, function () { return (Math.random() * 16 | 0).toString(16); }); } }
-  function rfShrani() { try { localStorage.setItem('sc-rfid-sken', JSON.stringify({ sken: RF.sken, kljuc: RF.kljuc, izlocene: RF.izlocene })); } catch (e) {} }
-  // čitalec kot tipkovnica: le čista številka (24+ šestnajstiških znakov, cele besede po 4) — »EPC:…«, pol številke ali dve skupaj ne
-  function rfEpcVnos(s) { var e = String(s || '').replace(/\s+/g, ''); return /^[0-9A-Fa-f]+$/.test(e) && e.length >= 24 && e.length <= 64 && e.length % 4 === 0 ? e.toUpperCase() : null; }
-  function rfZnan(e) { return !!(RF.vprasan[e] || RF.idx[e]); }
-  // vrstice čipa pri živih strankah (izbrisane in neaktivne stranke baza preskoči, odpisani kosi ne štejejo)
-  function rfZivi(e) { return (RF.idx[e] || []).filter(function (k) { return k.stanje !== 'odpisan' && ORGIME[k.org_id] && !ORGNEAKT[k.org_id]; }); }
-  // stranka, ki jo je oseba v tem skeniranju odstranila (sosednji voziček): njeni čipi se ne štejejo in ne pošljejo
-  function rfIzlocen(e) { var v = rfZivi(e); return !!(v.length && v.every(function (k) { return RF.izlocene[k.org_id]; })); }
-  function rfZaPoslati() { return RF.sken.filter(function (e) { return !rfIzlocen(e); }); }
-  function rfZeOddan(k) { return k.zadnji_tip === 'oddaja' && k.zadnjic && Date.now() - new Date(k.zadnjic).getTime() < 432e5; }   // 12 h, kot baza
-  function rfUra(ts) {
-    if (!ts) return '';
-    var d = new Date(ts), u = d.toLocaleTimeString('sl-SI', { hour: '2-digit', minute: '2-digit' });
-    if (d.toDateString() === new Date().toDateString()) return 'ob ' + u;
-    if (d.toDateString() === new Date(Date.now() - 864e5).toDateString()) return 'včeraj ob ' + u;
-    return rfDatum(ts) + ' ob ' + u;
-  }
-  function rfZeBesedilo(g) {
-    var m = g.ze % 100;
-    return (g.ze === g.n ? 'Že oddano' : stevilo(g.ze) + ' ' + (m === 1 ? 'že oddan' : m === 2 ? 'že oddana' : (m === 3 || m === 4) ? 'že oddani' : 'že oddanih')) + ' ' + rfUra(g.zeCas);
-  }
-  function rfListovToz(n) { var m = n % 100; return stevilo(n) + ' ' + (m === 1 ? 'spremni list' : m === 2 ? 'spremna lista' : (m === 3 || m === 4) ? 'spremne liste' : 'spremnih listov'); }
-  function rfListov(n) { var m = n % 100; return stevilo(n) + ' ' + (m === 1 ? 'spremni list' : m === 2 ? 'spremna lista' : (m === 3 || m === 4) ? 'spremni listi' : 'spremnih listov'); }
   function rfPogresan(k) {   // razlog ali ''
     if (k.stanje !== 'aktiven' || !k.zadnjic) return '';
     var dni = (Date.now() - new Date(k.zadnjic).getTime()) / 864e5;
@@ -10665,18 +10047,13 @@
     if (dni > RF_NEVIDEN_DNI) return 'nazadnje ' + rfDatum(k.zadnjic);
     return '';
   }
-  function rfKje(k) {
+  function rfKje(k, brezDatuma) {
     if (k.stanje === 'izgubljen') return 'izgubljen';
     if (k.stanje === 'odpisan') return 'odpisan';
-    return (k.zadnji_tip === 'prevzem' ? 'v pralnici' : 'pri stranki') + (k.zadnjic ? ' · ' + rfDatum(k.zadnjic) : '');
+    return (k.zadnji_tip === 'prevzem' ? 'v pralnici' : 'pri stranki') + (k.zadnjic && !brezDatuma ? ' · ' + rfDatum(k.zadnjic) : '');
   }
   function rfArtIme(k) { var a = RF.arts.filter(function (x) { return x.id === k.article_id; })[0]; return a ? a.name : k.naziv; }
-  function rfStranka() { return RF.nacin === 'oznaci' || RF.nacin === 'kosi'; }   // ta načina potrebujeta izbrano stranko
-  // polje takoj v fokusu: računalnik (R1) in ročni čitalec Chainway (tam tipkovnica ne moti, telefon je ne odpre sam)
-  var RF_CITALEC = /\bC7\d\b|\bC6\d\b|Chainway/i.test(navigator.userAgent || '');
-  function rfFokus() { var i = $('rfVnos'); if (i && (RF_CITALEC || matchMedia('(pointer:fine)').matches)) i.focus({ preventScroll: true }); }
-
-  // kosi stranke (Označi, Kosi) in njeni artikli
+  // kosi stranke in njeni artikli
   async function rfNalozi(org) {
     var gen = ++RF.gen;
     var rez = await Promise.all([
@@ -10687,47 +10064,8 @@
     if (rez[0].error) throw rez[0].error;
     RF.kosi = rez[0].data || [];
     RF.arts = (rez[1].data || []).filter(function (a) { return a.aktiven !== false && a.name; });
-    if (RF.art && !RF.arts.some(function (a) { return a.id === RF.art; })) RF.art = '';
     return true;
   }
-  // čipi → kosi (vse stranke; isti EPC je lahko pri več strankah). Sproti, po 200 naenkrat.
-  var _rfIsciT = null, _rfIscem = null;
-  function rfIsci(takoj) {
-    clearTimeout(_rfIsciT);
-    var izvedi = function () {
-      if (_rfIscem) return _rfIscem;
-      var manjka = RF.sken.filter(function (e) { return !RF.vprasan[e]; }).slice(0, 150);   // ~150 EPC na zahtevo (dolžina naslova)
-      if (!manjka.length) return Promise.resolve();
-      var g0 = RF.isciGen, ctl = new AbortController(), rok = setTimeout(function () { ctl.abort(); }, 15000);
-      _rfIscem = (async function () {
-        var r = await sb.from('rfid_kosi').select('id,epc,org_id,article_id,naziv,stanje,zadnji_tip,zadnjic').in('epc', manjka).abortSignal(ctl.signal);
-        if (r.error) throw r.error;
-        var nov = {}; (r.data || []).forEach(function (k) { (nov[k.epc] = nov[k.epc] || []).push(k); });
-        manjka.forEach(function (e) { RF.idx[e] = nov[e] || []; if (RF.isciGen === g0) RF.vprasan[e] = 1; });   // vmes osveženo: vprašaj znova
-      })().then(function () { clearTimeout(rok); _rfIscem = null; RF.isciNapake = 0; rfOsvezi(); if (RF.sken.some(function (e) { return !RF.vprasan[e]; })) return izvedi(); },
-        function (e) { clearTimeout(rok); _rfIscem = null; throw e; });
-      return _rfIscem;
-    };
-    if (takoj) return izvedi();
-    _rfIsciT = setTimeout(function () { izvedi().catch(rfIsciNapaka); }, 300);
-    return null;
-  }
-  function rfIsciNapaka(e, vedno) {
-    if (!RF.isciNapake || vedno) toast((e && e.name === 'AbortError') ? 'Ni povezave z internetom.' : napakaBesedilo(e));
-    RF.isciNapake++;
-    clearTimeout(_rfIsciT);
-    _rfIsciT = setTimeout(function () { if (RF.sken.some(function (x) { return !rfZnan(x); })) { var p = rfIsci(true); if (p && p.catch) p.catch(rfIsciNapaka); } }, Math.min(30000, 2000 * Math.pow(2, RF.isciNapake - 1)));
-  }
-  // znova vprašaj bazo; stari podatki ostanejo do novih (brez utripanja) — vse: pozabi tudi te
-  function rfPozabi(epcs, vse) { RF.isciGen++; epcs.forEach(function (e) { delete RF.vprasan[e]; if (vse) delete RF.idx[e]; }); }
-  // klic z rokom: brez odgovora v 30 s se prekine (gumb ne ostane v nalaganju; ključ potrditve ostane za ponovitev)
-  function zRokom(q, ms) {
-    var ctl = new AbortController(), t = null;
-    if (q && typeof q.abortSignal === 'function') q = q.abortSignal(ctl.signal);
-    var rok = new Promise(function (r) { t = setTimeout(function () { ctl.abort(); r({ data: null, error: { message: 'Ni odgovora strežnika.', code: 'TIMEOUT' } }); }, ms || 30000); });
-    return Promise.race([Promise.resolve(q), rok]).then(function (r) { clearTimeout(t); return r; }, function (e) { clearTimeout(t); throw e; });
-  }
-
   /* ══════════ PERILO (prej »Čipi«, 5.05) ══════════
      Kartice strank s perilom s čipi (Mreža/Seznam po nastavitvi Pogled): število kosov in pogrešani (rfid_pregled).
      Klik odpre okno stranke: kje je perilo (pri stranki · v pralnici · pogrešano), artikli, ki se razprejo v kose,
@@ -10753,17 +10091,17 @@
     }
     pokaziNalaganje(box);
     try { await perNaloziPregled(); }
-    catch (e) { if (!box.dataset.loaded) box.innerHTML = '<div class="rows"><div class="empty"><h3>Nalaganje ni uspelo</h3><p class="u-sub">' + escape_(napakaBesedilo(e)) + '</p></div></div>'; return; }
+    catch (e) { if (!box.dataset.loaded) box.innerHTML = '<div class="rows"><div class="empty"><h3>Nalaganje ni uspelo</h3><p class="u-sub">' + escape_(napakaKratko(e)) + '</p></div></div>'; return; }
     perRisi();
   }
   function perRisi() {
     var box = $('cipiVsebina'); if (!box || !PER.pregled) return;
-    var q = (($('perIsci') || {}).value || '').trim(), ql = q.toLowerCase();
+    var q = (($('perIsci') || {}).value || '').trim(), ql = iskBesede(q);
     var vse = ORGSEZNAM.filter(function (o) { var x = PER.pregled[o.id]; return x && (x.aktivnih || x.izgubljenih || x.odpisanih); });
     var vseKos = vse.reduce(function (a, o) { return a + (PER.pregled[o.id].aktivnih || 0); }, 0);
     $('sec-cipi').classList.toggle('brez-podatkov', !vse.length);
     $('cipiPod').textContent = vseKos ? sklonKosov(vseKos) + ' s čipi' : '';
-    var list = ql ? vse.filter(function (o) { return (o.name + ' ' + (o.legal_name || '')).toLowerCase().indexOf(ql) >= 0; }) : vse.slice();
+    var list = ql.length ? vse.filter(function (o) { return iskUjema(ql, o.name + ' ' + (o.legal_name || '')); }) : vse.slice();
     var nacin = perRazvrstitev(), P = PER.pregled, ime = function (a, b) { return a.name.localeCompare(b.name, 'sl', { sensitivity: 'base' }); };
     list.sort(nacin === 'abeceda' ? ime : nacin === 'pogresani'
       ? function (a, b) { return (P[b.id].pogresanih || 0) - (P[a.id].pogresanih || 0) || (P[b.id].aktivnih || 0) - (P[a.id].aktivnih || 0) || ime(a, b); }
@@ -10776,7 +10114,7 @@
         '<span class="rf-kos-kje' + (p ? ' opoz' : '') + '">' + escape_(k.naziv + ' · ' + (ORGIME[k.org_id] || '') + ' · ' + (p || rfKje(k))) + '</span><span class="rf-kos-pr">' + sklonPranj(k.pranj) + '</span></button>';
     }).join('') + '</div></div>';
     if (!vse.length) html += '<div class="rows"><div class="empty"><h3>Še ni perila s čipi</h3></div></div>';
-    else if (!list.length) { if (!(naj && naj.length)) html += '<div class="rows"><div class="empty"><h3>Nič se ne ujema</h3></div></div>'; }
+    else if (!list.length) { if (!(naj && naj.length)) html += '<div class="rows"><div class="empty"><h3>Ni zadetkov</h3></div></div>'; }
     else html += '<div class="rows per-stranke">' + list.map(function (o) {
       var x = P[o.id], pog = x.pogresanih || 0;
       return '<div class="lcell"><button class="row" type="button" data-per-org="' + escape_(o.id) + '" style="' + naslovnica(null, o.id) + '" aria-haspopup="dialog">' +
@@ -10810,26 +10148,25 @@
     if (PER.najdeni) { var c = PER.najdeni.q; PER.najdeni = null; var i = $('perIsci'); if (i && perCipQ(i.value) === c) perIsciVnos(); }
     perNaloziPregled().then(perRisi, function () {});
   }
-  async function perOdpri(btn) {
-    if (_okno || !btn || btn.dataset.odpiram) return;
-    var org = btn.dataset.perOrg;
-    btn.dataset.odpiram = '1';
-    try { RF.org = org; RF.kosi = null; if (!(await rfNalozi(org))) return; }
-    catch (e) { toast(napakaBesedilo(e)); return; }
-    finally { delete btn.dataset.odpiram; }
-    var box = document.createElement('div'); box.className = 'per-okno';
-    PER.box = box; PER.org = org; RF.poSpremembi = perPoSpremembi;
-    perRisiOkno(box, org);
+  function perOdpri(btn) {
+    if (_okno || !btn) return;
+    var org = btn.dataset.perOrg, box = document.createElement('div'); box.className = 'per-okno';
+    PER.box = box; PER.org = org; RF.org = org; RF.kosi = null; RF.poSpremembi = perPoSpremembi;
+    box.innerHTML = NALAGANJE;
     oknoOdpri(btn, box, function () { return document.querySelector('#cipiVsebina [data-per-org="' + String(org).replace(/"/g, '\\"') + '"]'); }, {
       ozko: true,
       glava: function () {
         var d = document.createElement('div'), akt = (RF.kosi || []).filter(function (k) { return k.stanje === 'aktiven'; });
         var povp = akt.length ? Math.round(akt.reduce(function (a, k) { return a + (k.pranj || 0); }, 0) / akt.length) : 0;
-        d.innerHTML = '<h3 class="sec-h">' + escape_(ORGIME[org] || '') + '</h3><div class="okno-glava-sub">' + sklonKosov(akt.length) + (akt.length ? ' · povprečno ' + sklonPranj(povp) : '') + '</div>';
+        d.innerHTML = '<h3 class="sec-h">' + escape_(ORGIME[org] || '') + '</h3><div class="okno-glava-sub">' + sklonKosov(RF.kosi ? akt.length : ((PER.pregled || {})[org] || {}).aktivnih || 0) + (akt.length ? ' · povprečno ' + sklonPranj(povp) : '') + '</div>';
         return d;
       },
       obZaprtju: function () { PER.box = null; PER.org = null; RF.poSpremembi = null; }
     });
+    (async function nalozi() {
+      try { if (!(await rfNalozi(org)) || PER.box !== box) return; perRisiOkno(box, org); oknoGlava(); }
+      catch (e) { if (PER.box === box) napakaZnova(box, e, function () { box.innerHTML = NALAGANJE; nalozi(); }); }
+    })();
   }
   function perRisiOkno(box, org) {
     var kosi = RF.kosi || [], akt = kosi.filter(function (k) { return k.stanje === 'aktiven'; });
@@ -10889,472 +10226,24 @@
     }
     lst.hidden = !odpri;
   }
-  // izbira stranke v glavi le, ko je stranka že izbrana (menjava); brez nje je izbira v kartici (rfRisi)
-  // brez izbrane stranke: iskanje po mreži strank; z izbrano: menjava stranke v izbirniku
-  function rfFiltri() { var f = $('rfOrg') && $('rfOrg').closest('.filtri'); if (!f) return; f.hidden = !rfStranka(); f.classList.toggle('rf-izbira', !RF.org); }
-  function rfOrgOpcije() { return '<option value="">Izberi stranko</option>' + ORGSEZNAM.map(function (o) { return '<option value="' + escape_(o.id) + '"' + (o.id === RF.org ? ' selected' : '') + '>' + escape_(o.name) + '</option>'; }).join(''); }
-  function rfPod() {
-    var p = $('cipiPod'); if (!p) return;
-    if (rfStranka() && RF.org && RF.kosi) { var akt = RF.kosi.filter(function (k) { return k.stanje === 'aktiven'; }).length; p.textContent = akt ? sklonKosov(akt) + ' s čipi' : 'Brez označenega perila'; }
-    else if (rfStranka() && !RF.org && RF.poStr) { var vs = 0; Object.keys(RF.poStr).forEach(function (o) { vs += RF.poStr[o].aktivnih || 0; }); p.textContent = vs ? sklonKosov(vs) + ' s čipi' : 'Brez označenega perila'; }
-    else p.textContent = '';
-  }
-  async function rfIzberiStranko(org) {
-    RF.org = org || null; RF.kosi = null; RF.arts = []; RF.art = '';
-    try { if (RF.org) localStorage.setItem('sc-rfid-org', RF.org); else localStorage.removeItem('sc-rfid-org'); } catch (e) {}
-    var so = $('rfOrg'); if (so && so.value !== (RF.org || '')) { so.value = RF.org || ''; var ev = new Event('change'); ev.rfTiho = true; so.dispatchEvent(ev); }   // izbrano v kartici: tudi napis v glavi
-    rfRisi(); rfPod();
-    if (!RF.org) return;
-    try { if (await rfNalozi(RF.org)) { rfRisi(); rfPod(); } } catch (e) { toast(napakaBesedilo(e)); }
-  }
-  function rfNacin(n) {
-    if (n === RF.nacin || RF.potrjujem || RF.oznacujem) return;
-    if (!RF_NACINI.some(function (x) { return x[0] === n; })) return;   // način, ki ga portal nima več (Označi je na C72)
-    // v Označi gredo le neoznačeni čipi: že označen kos bi se sicer potiho prestavil na drug artikel
-    if (n === 'oznaci' && RF.sken.length) { RF.sken = RF.sken.filter(function (e) { return rfZnan(e) && !rfZivi(e).length; }); RF.skenSet = {}; RF.sken.forEach(function (e) { RF.skenSet[e] = 1; }); }
-    RF.kljuc = null; RF.vkl = { prest: false, drugje: false }; rfShrani();
-    RF.nacin = n; RF.rezultat = null;
-    try { localStorage.setItem('sc-rfid-nacin', n); } catch (e) {}
-    document.querySelectorAll('.rf-nacini [data-nacin]').forEach(function (b) { var on = b.dataset.nacin === n; b.classList.toggle('on', on); b.setAttribute('aria-selected', on); });
-    rfFiltri(); rfRisi(); rfPod();
-    if (rfStranka() && RF.org && !RF.kosi) rfIzberiStranko(RF.org);
-  }
 
-  function rfRisi() {
-    var t = $('rfTelo'); if (!t) return;
-    rfFiltri();
-    if (RF.rezultat) { rfRisiRezultat(t); return; }
-    if (rfStranka() && !RF.org) { rfRisiStranke(t); return; }
-    if (RF.nacin === 'kosi') { rfRisiKosi(t); return; }
-    rfRisiSken(t);
-  }
 
-  // ── izbira stranke: iste kartice kot v Strankah (naslovnica, seznam/mreža), pod imenom število kosov s čipi ──
-  function rfRisiStranke(t) {
-    var q = (($('rfIsciStr') || {}).value || '').trim().toLowerCase();
-    var list = q ? ORGSEZNAM.filter(function (o) { return (o.name + ' ' + (o.legal_name || '')).toLowerCase().indexOf(q) >= 0; }) : ORGSEZNAM.slice();
-    list = razvrstiStranke(list, custOrderMode(), kgPoStrankiMesec());
-    if (!list.length) { t.innerHTML = '<div class="rows"><div class="empty"><h3>' + (ORGSEZNAM.length ? 'Nič se ne ujema' : 'Ni strank') + '</h3></div></div>'; return; }
-    var ps = RF.poStr;
-    t.innerHTML = '<div class="rows rf-stranke">' + list.map(function (o) {
-      var x = ps && ps[o.id], n = x ? x.aktivnih : 0, meta = ps ? (n ? sklonKosov(n) + ' s čipi' : 'Brez čipov') : '';
-      return '<div class="lcell"><button class="row" type="button" data-rf-org="' + escape_(o.id) + '" style="' + naslovnica(null, o.id) + '">' +
-        '<span><span class="row-name"><span class="row-nm">' + escape_(o.name) + '</span></span><br><span class="row-legal">' + escape_(lepNaziv(o.legal_name || o.name)) + '</span></span>' +
-        '<span class="num">' + escape_(meta) + '</span><span class="chev" aria-hidden="true">›</span></button></div>';
-    }).join('') + '</div>';
-    t.querySelectorAll('[data-rf-org]').forEach(function (b) { b.addEventListener('click', function () { rfIzberiStranko(b.dataset.rfOrg); }); });
-    if (!RF.poStrCas || Date.now() - RF.poStrCas > 60000) rfNaloziPoStrankah();
-  }
-  async function rfNaloziPoStrankah() {
-    RF.poStrCas = Date.now();
-    try {
-      var r = await zRokom(sb.rpc('rfid_po_strankah'), 15000); if (r.error) return;
-      var m = {}; (Array.isArray(r.data) ? r.data : []).forEach(function (x) { m[x.org] = x; }); RF.poStr = m;
-      var t = $('rfTelo'); if (t && rfStranka() && !RF.org && !RF.rezultat) { rfRisiStranke(t); rfPod(); }
-    } catch (e) {}
-  }
 
-  // ── skeniranje ──
-  function rfRisiSken(t) {
-    var oz = RF.nacin === 'oznaci', w = sme('cipi', 'w');
-    var artSel = oz ? '<label class="ur-f rf-art"><span>Artikel</span><select id="rfArt"><option value="">Izberi artikel</option>' +
-      RF.arts.map(function (a) { return '<option value="' + escape_(a.id) + '"' + (a.id === RF.art ? ' selected' : '') + '>' + escape_(a.name) + '</option>'; }).join('') + '</select></label>' : '';
-    t.innerHTML = '<div class="uc-card rf-sken">' + artSel +
-      '<div class="rf-stevec" aria-live="polite"><b id="rfN">0</b><span id="rfNlab"></span></div>' +
-      '<input type="text" id="rfVnos" class="sc-modal-input rf-vnos" placeholder="Skeniraj čip" aria-label="Skeniraj čip" autocomplete="off" autocorrect="off" autocapitalize="characters" spellcheck="false" enterkeyhint="enter"></div>' +
-      '<div class="rf-rez" id="rfRez"></div>' + (w ? '<div class="u-acts rf-akc" id="rfAkc"></div>' : '');
-    var as = $('rfArt'); if (as) as.addEventListener('change', function () { RF.art = as.value; RF.vkl = { prest: false, drugje: false }; rfOsvezi(); rfFokus(); });
-    rfVhod($('rfVnos'), rfDodaj);
-    rfOsvezi();
-    rfFokus();
-  }
-  // Čitalec kot tipkovnica: EPC in Enter (ali Tab, presledek). Prilepljen seznam razdeli. Brez končnega znaka
-  // sprejme polno številko (24+ znakov) po kratkem premoru.
-  function rfVhod(inp, ob) {
-    if (!inp) return;
-    var t = null;
-    function obdelaj(vse) {
-      clearTimeout(t);
-      var v = inp.value; if (!v) return;
-      var deli = v.split(/[\s,;]+/), zadnji = /[\s,;]$/.test(v) || vse ? '' : deli.pop();
-      deli.forEach(function (d) { var e = rfEpcVnos(d); if (e) ob(e); });
-      inp.value = zadnji || '';
-      if (zadnji) t = setTimeout(function () { var e = rfEpcVnos(inp.value); if (e) { inp.value = ''; ob(e); } }, 500);
-    }
-    inp.addEventListener('keydown', function (e) { if (e.key === 'Enter' || e.key === 'Tab') { if (inp.value) { e.preventDefault(); obdelaj(true); } } });
-    inp.addEventListener('input', function () { obdelaj(false); });
-  }
-  // Čitalec tipka, a polje ni v fokusu (npr. po dotiku seznama): znake preusmeri v polje.
-  document.addEventListener('keydown', function (e) {
-    if (e.ctrlKey || e.metaKey || e.altKey || !/^[0-9A-Fa-f]$/.test(e.key)) return;
-    var sec = $('sec-cipi'), inp = $('rfVnos'); if (!sec || sec.classList.contains('hidden') || !inp) return;
-    var a = document.activeElement, tip = a && a.tagName;
-    if (a === inp || tip === 'INPUT' || tip === 'TEXTAREA' || (a && a.isContentEditable)) return;
-    if (tip === 'SELECT' && !sec.contains(a)) return;   // seznam v Čipih (stranka, artikel): znaki gredo v polje, ne v izbiro
-    if (_okno || document.querySelector('.sc-modal-back')) return;
-    inp.focus({ preventScroll: true });
-  }, true);
-
-  var _rfRaf = 0;
-  function rfDodaj(epc) {
-    if (RF.nacin === 'kosi') {
-      var k = (RF.kosi || []).filter(function (x) { return x.epc === epc; })[0];
-      var star = document.querySelector('.rf-kos-modal [data-zapri]'); if (star) star.click();   // eno okno naenkrat (zapre se pravilno)
-      if (k) rfKosOdpri(k); else toast('Čip ' + rfKratko(epc) + ' ni označen pri tej stranki.'); return;
-    }
-    if (RF.skenSet[epc]) return;
-    if (!RF.potrjujem) RF.kljuc = null;   // drugačno skeniranje = nov ključ potrditve; med klicem ostane (ponovitev po izpadu ne sme dobiti novega)
-    RF.skenSet[epc] = 1; RF.sken.push(epc); delete RF.vprasan[epc]; rfShrani();   // podatek iz prejšnjega skeniranja je lahko star
-    try { haptika(); } catch (e) {}
-    if (!_rfRaf) _rfRaf = requestAnimationFrame(function () { _rfRaf = 0; rfOsvezi(); });
-    rfIsci();
-  }
-  // razvrstitev skeniranih: znani po strankah, neoznačeni, pri več strankah (ne štejejo)
-  function rfRazvrsti() {
-    var str = {}, nezn = [], dvo = [], cakam = 0, znanih = 0, izl = {};
-    RF.sken.forEach(function (e) {
-      if (!rfZnan(e)) { cakam++; return; }
-      if (rfIzlocen(e)) { var o = rfZivi(e)[0].org_id; izl[o] = (izl[o] || 0) + 1; return; }
-      var vsi = rfZivi(e);
-      if (!vsi.length) { nezn.push(e); return; }
-      var orgi = {}; vsi.forEach(function (k) { orgi[k.org_id] = 1; });
-      if (Object.keys(orgi).length > 1) { dvo.push(e); return; }
-      var k = vsi[0], g = str[k.org_id] || (str[k.org_id] = { org: k.org_id, ime: ORGIME[k.org_id] || 'Stranka', n: 0, art: {}, ze: 0, zeCas: '' });
-      g.n++; g.art[k.naziv] = (g.art[k.naziv] || 0) + 1; znanih++;
-      if (rfZeOddan(k)) { g.ze++; if (String(k.zadnjic) > g.zeCas) g.zeCas = String(k.zadnjic); }
-    });
-    var seznam = Object.keys(str).map(function (o) { return str[o]; }).sort(function (a, b) { return a.ime.localeCompare(b.ime, 'sl'); });
-    return { stranke: seznam, nezn: nezn, dvo: dvo, cakam: cakam, znanih: znanih, izl: izl };
-  }
-  // med klicem: zavihki in izbira stranke/artikla zaklenjeni (tudi na zaslonu z ustvarjenimi listi)
-  function rfZaklep() {
-    var zaseden = RF.potrjujem || RF.oznacujem;
-    document.querySelectorAll('.rf-nacini [data-nacin]').forEach(function (b) { b.disabled = zaseden; });
-    ['rfOrg', 'rfArt'].forEach(function (id) { var s = $(id); if (s) s.disabled = zaseden; });
-  }
-  function rfOsvezi() {
-    rfZaklep();
-    var rez = $('rfRez'), nEl = $('rfN'), lab = $('rfNlab'); if (!rez || !nEl) return;
-    var akc = $('rfAkc'), w = sme('cipi', 'w'), vrst = [], zaseden = RF.potrjujem || RF.oznacujem, dis = zaseden ? ' disabled' : '';
-    var vr = function (ime, n, razred, opis, gumb) {
-      return '<div class="rf-vr' + (razred ? ' ' + razred : '') + '"><span class="rf-vr-t"><span class="rf-vr-ime">' + escape_(ime) + '</span>' + (opis ? '<span class="rf-vr-op">' + escape_(opis) + '</span>' : '') + '</span>' +
-        (gumb || '') + '<b>' + stevilo(n) + '</b></div>';
-    };
-    var pocisti = '<button type="button" data-rf="pocisti"' + (RF.sken.length && !zaseden ? '' : ' disabled') + '>Počisti</button>';
-    if (RF.nacin === 'oznaci') {
-      if (!RF.org) return;
-      var novi = 0, enaki = 0, prest = {}, znova = 0, drugje = {}, cilj = (RF.arts.filter(function (x) { return x.id === RF.art; })[0] || {}).name || 'izbrani artikel';
-      RF.sken.forEach(function (e) {
-        if (!rfZnan(e)) return;
-        var vsi = RF.idx[e] || [], moj = vsi.filter(function (k) { return k.org_id === RF.org; })[0], tuj = false;
-        rfZivi(e).forEach(function (k) { if (k.org_id !== RF.org) { tuj = true; var s2 = ORGIME[k.org_id]; drugje[s2] = (drugje[s2] || 0) + 1; } });
-        if (!moj) { if (!tuj) novi++; }
-        else if (RF.art && moj.article_id === RF.art) { if (moj.stanje !== 'aktiven') znova++; else enaki++; }
-        else { var i = rfArtIme(moj); prest[i] = (prest[i] || 0) + 1; }
-      });
-      var n = rfZaOznaciti().length, ta = ORGIME[RF.org] || 'izbrana stranka', cakaO = RF.sken.some(function (e) { return !rfZnan(e); });
-      var vklGumb = function (k) { var on = RF.vkl[k]; return '<button type="button" class="cgrp-btn ghost' + (on ? ' on' : '') + '" data-rf="vkl-' + k + '" aria-pressed="' + on + '"' + dis + '>' + (on ? 'Vključeno' : (k === 'drugje' ? 'Preseli' : 'Prestavi')) + '</button>'; };
-      nEl.textContent = stevilo(n); lab.textContent = 'za označiti';
-      if (novi) vrst.push(vr('Novi čipi', novi));
-      if (znova) vrst.push(vr('Znova v uporabi', znova, '', 'odpisani ali izgubljeni'));
-      Object.keys(prest).forEach(function (i, ix) { vrst.push(vr('Drug artikel', prest[i], RF.vkl.prest ? '' : 'opoz', i + ' → ' + cilj, ix || !w ? '' : vklGumb('prest'))); });
-      Object.keys(drugje).forEach(function (s2, ix) { vrst.push(vr('Pri drugi stranki', drugje[s2], RF.vkl.drugje ? '' : 'opoz', s2 + ' → ' + ta, ix || !w ? '' : vklGumb('drugje'))); });
-      if (enaki) vrst.push(vr('Že označeni', enaki, 'tiho'));
-      if (akc) akc.innerHTML = pocisti + '<button type="button" class="ur-save' + (RF.oznacujem ? ' nalaga' : '') + '" data-rf="oznaci"' + (n && RF.art && !cakaO && !RF.oznacujem ? '' : ' disabled') + '>' + (n ? 'Označi ' + sklonKosov(n) : 'Označi') + '</button>';
-    } else {
-      var r = rfRazvrsti(), odd = RF.nacin === 'oddaja', zn = r.znanih % 100;
-      nEl.textContent = stevilo(r.znanih);
-      lab.textContent = (zn === 1 ? 'kos' : zn === 2 ? 'kosa' : (zn === 3 || zn === 4) ? 'kosi' : 'kosov') + (r.stranke.length > 1 ? ' · ' + r.stranke.length + ' stranke' : '');
-      r.stranke.forEach(function (g) {
-        var arti = Object.keys(g.art).sort(function (a, b) { return g.art[b] - g.art[a] || a.localeCompare(b, 'sl'); });
-        var ze = odd && g.ze ? '<div class="rf-str-ze">' + escape_(rfZeBesedilo(g)) + '</div>' : '';
-        vrst.push('<div class="rf-str' + (ze ? ' opoz' : '') + '"><div class="rf-str-h"><span>' + escape_(g.ime) + '</span>' + (w ? '<button type="button" class="cgrp-btn ghost" data-rf="odstrani" data-org="' + escape_(g.org) + '"' + dis + '>Odstrani</button>' : '') + '<b>' + stevilo(g.n) + '</b></div>' + ze +
-          arti.map(function (i) { return '<div class="rf-str-a"><span>' + escape_(i) + '</span><span>' + stevilo(g.art[i]) + '</span></div>'; }).join('') + '</div>');
-      });
-      if (r.nezn.length) vrst.push(vr('Neoznačeni', r.nezn.length, 'opoz', '', w ? '<button type="button" class="cgrp-btn ghost" data-rf="v-oznaci"' + dis + '>Označi</button>' : ''));
-      if (r.dvo.length) vrst.push(vr('Čip pri več strankah', r.dvo.length, 'opoz'));
-      Object.keys(r.izl).forEach(function (o) { vrst.push(vr(ORGIME[o] || 'Stranka', r.izl[o], 'tiho', 'izločeno', w ? '<button type="button" class="cgrp-btn ghost" data-rf="vrni" data-org="' + escape_(o) + '"' + dis + '>Vrni</button>' : '')); });
-      var ns = r.stranke.length;
-      if (akc) akc.innerHTML = pocisti + '<button type="button" class="ur-save' + (RF.potrjujem ? ' nalaga' : '') + '" data-rf="potrdi"' + (r.znanih && !r.cakam && !RF.potrjujem ? '' : ' disabled') + '>' +
-        (odd ? (ns > 1 ? 'Potrdi<span class="rf-akc-dod"> · ' + rfListov(ns) + '</span>' : 'Potrdi oddajo') : 'Potrdi prevzem') + '</button>';
-    }
-    rez.innerHTML = vrst.join('');
-    [akc, rez].forEach(function (host) { if (host) host.querySelectorAll('[data-rf]').forEach(function (b) { b.addEventListener('click', function () { rfAkcija(b.dataset.rf, b); }); }); });
-  }
-  function rfPocisti() { RF.sken = []; RF.skenSet = {}; RF.kljuc = null; RF.izlocene = {}; RF.vkl = { prest: false, drugje: false }; rfShrani(); rfOsvezi(); }
-  function rfVrni(epci) { epci.forEach(function (e) { if (!RF.skenSet[e]) { RF.skenSet[e] = 1; RF.sken.push(e); } }); }
-  // po uspehu odstrani skeniranje, kot je bilo ob klicu (čipi, prebrani med klicem, ostanejo)
-  function rfOdstraniPoslane(posnetek) {
-    var m = {}; posnetek.forEach(function (e) { m[e] = 1; });
-    rfPozabi(posnetek, true);
-    RF.sken = RF.sken.filter(function (e) { return !m[e]; }); RF.skenSet = {}; RF.sken.forEach(function (e) { RF.skenSet[e] = 1; });
-    RF.kljuc = null; RF.izlocene = {}; RF.vkl = { prest: false, drugje: false };   // izločitev in vklop veljata le za to potrditev (sicer bi naslednji voziček te stranke tiho izpustil)
-    rfShrani();
-  }
-  // Označi: novi, znova v uporabi; drug artikel in tuji kosi le, ko jih oseba izrecno vključi
-  function rfZaOznaciti() {
-    return RF.sken.filter(function (e) {
-      if (!rfZnan(e)) return false;
-      var vsi = RF.idx[e] || [], moj = vsi.filter(function (k) { return k.org_id === RF.org; })[0];
-      var tuji = rfZivi(e).some(function (k) { return k.org_id !== RF.org; });
-      if (tuji && !RF.vkl.drugje) return false;
-      if (moj && moj.article_id !== RF.art && !RF.vkl.prest) return false;   // drug artikel (tudi odpisan ali izgubljen kos) le s »Prestavi«
-      return !moj || moj.article_id !== RF.art || moj.stanje !== 'aktiven' || tuji;
-    });
-  }
-  async function rfAkcija(a, gumb) {
-    if (a === 'pocisti') {
-      var prej = RF.sken.slice(), kl = RF.kljuc, izl = RF.izlocene; rfPocisti();
-      toast('Počiščeno', { besedilo: 'Razveljavi', ob: function () { if (RF.potrjujem || RF.oznacujem) return; rfVrni(prej); RF.kljuc = kl; RF.izlocene = izl; rfShrani(); rfOsvezi(); } });
-      return;
-    }
-    if (a === 'v-oznaci') {   // neoznačeni so najverjetneje iz istega vozička: ista stranka
-      if (RF.potrjujem || RF.oznacujem) return;
-      var rr = rfRazvrsti();
-      if (rr.stranke.length === 1 && rr.stranke[0].org !== RF.org) {
-        RF.org = rr.stranke[0].org; RF.kosi = null; RF.art = ''; try { localStorage.setItem('sc-rfid-org', RF.org); } catch (e) {}
-        var so = $('rfOrg'); if (so) { so.value = RF.org; var ev = new Event('change'); ev.rfTiho = true; so.dispatchEvent(ev); }   // napis seznama strank (nalaganje sproži rfNacin)
-      }
-      rfNacin('oznaci'); return;
-    }
-    if (a === 'vrni') { delete RF.izlocene[gumb.dataset.org]; RF.kljuc = null; rfShrani(); rfOsvezi(); return; }
-    if (a === 'vkl-prest' || a === 'vkl-drugje') { var kk = a.slice(4); RF.vkl[kk] = !RF.vkl[kk]; rfOsvezi(); return; }
-    if (a === 'odstrani') {   // čipi sosednjega vozička (čitalec bere nekaj metrov daleč): stranka ostane izločena
-      var org = gumb.dataset.org;
-      RF.izlocene[org] = 1; RF.kljuc = null; rfShrani(); rfOsvezi();
-      toast((ORGIME[org] || 'Stranka') + ' odstranjena', { besedilo: 'Razveljavi', ob: function () { if (RF.potrjujem || RF.oznacujem) return; delete RF.izlocene[org]; RF.kljuc = null; rfShrani(); rfOsvezi(); } });
-      return;
-    }
-    if (!sme('cipi', 'w')) return;
-    if (a === 'potrdi') { rfPotrdi(); return; }
-    if (a === 'oznaci') {
-      if (RF.oznacujem || RF.potrjujem) return;
-      toastSkrij();
-      var prej = rfZaOznaciti().slice().sort().join();   // prikazani nabor (ne le število na gumbu)
-      RF.oznacujem = true; rfOsvezi();
-      try {
-        rfPozabi(RF.sken);   // vsi čipi znova, ne le nevprašani
-        try { await rfIsci(true); } catch (e) { rfIsciNapaka(e, true); return; }   // pošlje se točno to, kar je prikazano
-        var org2 = RF.org, epcs = rfZaOznaciti(), posnetek = RF.sken.slice();
-        if (!org2 || !RF.art || !epcs.length) return;
-        if (epcs.slice().sort().join() !== prej) { toast('Stanje čipov se je vmes spremenilo'); return; }   // prikaz se osveži; oseba potrdi znova
-        var r = await zRokom(sb.rpc('rfid_oznaci', { p_org: org2, p_article: RF.art, p_epcs: epcs, p_preseli: !!RF.vkl.drugje }));
-        if (r.error) throw r.error;
-        var d = r.data || {}, n = (d.novih || 0) + (d.prestavljenih || 0) + (d.preseljenih || 0), art = (RF.arts.filter(function (x) { return x.id === RF.art; })[0] || {}).name || '';
-        var drugje = Array.isArray(d.drugje) ? d.drugje : [], dm = {}; drugje.forEach(function (e) { dm[e] = 1; });
-        logDodaj('Čipi', 'Označeno', (ORGIME[org2] || '') + ' · ' + art + ' · ' + sklonKosov(n) + (d.preseljenih ? ' · ' + d.preseljenih + ' od druge stranke' : '') + (d.odpisanih ? ' · ' + d.odpisanih + ' odpisanih drugje' : ''));
-        rfOdstraniPoslane(posnetek.filter(function (e) { return !dm[e]; }));   // tisti, ki jih je medtem označila druga naprava, ostanejo
-        if (drugje.length) { rfPozabi(drugje); var pp = rfIsci(true); if (pp && pp.catch) pp.catch(rfIsciNapaka); }
-        RF.poStrCas = 0;   // števila v mreži strank
-        RF.oznacujem = false; rfOsvezi();   // sporočilo šele po izrisu (stoji nad vrstico z gumbi)
-        toast((n ? 'Označeno: ' + sklonKosov(n) + (art ? ' · ' + art : '') : 'Označeno') + (d.preseljenih ? ' · ' + stevilo(d.preseljenih) + ' od druge stranke' : '') +
-          (drugje.length ? ' · ' + stevilo(drugje.length) + ' pri drugi stranki' : ''));
-        if (org2 === RF.org) rfNalozi(org2).then(function () { if (org2 === RF.org) rfPod(); }, function () {});   // v ozadju; polje za skeniranje ostane (čitalec morda ravno tipka)
-      } catch (e) { toast(napakaBesedilo(e)); }
-      finally { RF.oznacujem = false; rfOsvezi(); }
-    }
-  }
-  // okno s seznamom (potrditev, že oddano). Enter ne potrdi: čitalec kot tipkovnica konča vsak čip z Enter.
-  function rfOkno(o) {
-    return new Promise(function (resolve) {
-      var back = document.createElement('div'); back.className = 'sc-modal-back';
-      back.innerHTML = '<div class="sc-modal rf-okno-p" role="dialog" aria-modal="true"><h4></h4><div class="rf-pv"></div><div class="sc-modal-acts"></div></div>';
-      back.querySelector('h4').textContent = o.naslov || '';
-      back.querySelector('.rf-pv').innerHTML = (o.vrstice || []).map(function (v) {
-        return '<div class="rf-pv-v' + (v.cls ? ' ' + v.cls : '') + '"><span class="rf-pv-t"><span class="rf-pv-ime">' + escape_(v.ime) + '</span>' + (v.opis ? '<span class="rf-pv-op">' + escape_(v.opis) + '</span>' : '') + '</span><b>' + stevilo(v.n) + '</b></div>';
-      }).join('');
-      var akc = back.querySelector('.sc-modal-acts'), gumbi = o.gumbi || [], prvi = gumbi.length ? gumbi[0].v : false;
-      gumbi.forEach(function (g) { var b = document.createElement('button'); b.type = 'button'; b.className = 'sc-modal-btn ' + (g.glavni ? 'primary' : 'ghost'); b.textContent = g.t; b.addEventListener('click', function () { zapri(g.v); }); akc.appendChild(b); });
-      document.body.appendChild(back); _modalA11y(back);
-      requestAnimationFrame(function () { back.classList.add('show'); });
-      var done = false, t0 = Date.now();
-      function zapri(v) { if (done) return; done = true; back.classList.remove('show'); document.removeEventListener('keydown', tipka, true); setTimeout(function () { back.remove(); }, 180); _modalVrniFokus(); resolve(v); }
-      function tipka(e) { if (e.key === 'Escape') { e.stopPropagation(); zapri(prvi); } else if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); } }
-      back.addEventListener('click', function (e) { if (Date.now() - t0 < 350) { e.stopPropagation(); return; } if (e.target === back) zapri(prvi); }, true);   // drugi dotik dvojnega pritiska na Potrdi
-      document.addEventListener('keydown', tipka, true);
-    });
-  }
-  // Potrdi: pregled po strankah → baza zabeleži in pri oddaji ustvari spremne liste
-  async function rfPotrdi() {
-    if (RF.potrjujem || RF.oznacujem) return;   // drugi dotik, osvežitev ali živi tok med klicem: en sam
-    toastSkrij();   // »Razveljavi« ne sme ostati nad oknom
-    RF.potrjujem = true; rfOsvezi();
-    try {
-      rfPozabi(RF.sken);   // vsi čipi znova (vmes označeni pri drugi stranki, izbrisana stranka …); prikaz ostane do novih podatkov
-      try { await rfIsci(true); } catch (e) { rfIsciNapaka(e, true); return; }
-      var r = rfRazvrsti(), odd = RF.nacin === 'oddaja'; if (!r.znanih) return;
-      // izbor = točno to, kar okno pokaže; čipi, prebrani pozneje, gredo v naslednje skeniranje
-      var izbor = { posnetek: RF.sken.slice(), epcs: rfZaPoslati() };
-      var vrst = r.stranke.map(function (g) { var z = odd && g.ze; return { ime: g.ime, n: g.n, opis: z ? rfZeBesedilo(g) : '', cls: z ? 'opoz' : '' }; });
-      if (r.nezn.length + r.dvo.length) vrst.push({ ime: 'Ne šteje se', n: r.nezn.length + r.dvo.length, cls: 'tiho',
-        opis: [r.nezn.length ? stevilo(r.nezn.length) + ' neoznačenih' : '', r.dvo.length ? stevilo(r.dvo.length) + ' pri več strankah' : ''].filter(Boolean).join(' · ') });
-      var ok = await rfOkno({ naslov: odd ? 'Ustvari ' + rfListovToz(r.stranke.length) : 'Zabeleži prevzem', vrstice: vrst,
-        gumbi: [{ t: 'Nazaj', v: false }, { t: odd ? 'Ustvari' : 'Zabeleži', v: true, glavni: true }] });
-      if (ok) await rfPotrdiIzvedi(true, 0, izbor);
-    } finally { RF.potrjujem = false; rfOsvezi(); }
-  }
-  async function rfPotrdiIzvedi(preveri, poskus, izbor) {
-    var odd = RF.nacin === 'oddaja', d = null, napaka = null, posnetek = izbor.posnetek, epcs = izbor.epcs;
-    if (!epcs.length) return;
-    if (!RF.kljuc) { RF.kljuc = rfKljuc(); rfShrani(); }   // shranjen PRED klicem: ponovitev po izpadu ga uporabi znova
-    try {
-      var x = await zRokom(sb.rpc('rfid_potrdi', { p_tip: odd ? 'oddaja' : 'prevzem', p_epcs: epcs, p_kljuc: RF.kljuc, p_izdal: JAZIME || null, p_preveri: !!preveri }));
-      if (x.error) throw x.error;
-      d = x.data || {};
-    } catch (e) { napaka = e; }   // ključ ostane: ponovna potrditev ne ustvari dvojnih listov
-    if (napaka) {
-      if (/kljuc_porabljen/.test(String(napaka.message || '')) && !poskus) { RF.kljuc = rfKljuc(); rfShrani(); return rfPotrdiIzvedi(true, 1, izbor); }
-      toast(napakaBesedilo(napaka)); return;
-    }
-    if (Array.isArray(d.ze_oddano) && d.ze_oddano.length) { await rfZeOddano(d.ze_oddano, izbor); return; }
-    if (!(odd ? (d.listi || []).length : (d.kosov || 0))) {   // strežnik ni ustvaril ničesar (stranka vmes izbrisana, čip pri več strankah …): skeniranje ostane
-      toast('Nič ni bilo zabeleženo: stanje čipov se je vmes spremenilo'); RF.kljuc = null; rfShrani();
-      rfPozabi(RF.sken); var pz = rfIsci(true); if (pz && pz.catch) pz.catch(rfIsciNapaka); return;
-    }
-    var listi = d.listi || [];
-    logDodaj('Čipi', odd ? 'Oddaja' : 'Prevzem', listi.map(function (l) { return (ORGIME[l.org] || '') + ' ' + sklonKosov(l.kosov) + (l.stevilka ? ' · ' + l.stevilka : ''); }).join(', '));
-    rfOdstraniPoslane(posnetek); RF.kosi = null;
-    if (odd) { RF.rezultat = { listi: listi, nalaganje: naloziListe().catch(function () {}) }; rfRisi(); }
-    else { toast('Prevzem zabeležen: ' + sklonKosov(d.kosov || 0)); rfOsvezi(); }
-  }
-  // šteje kose po strankah le v izboru (ne v vsem, kar je bilo prebrano pozneje)
-  function rfStejIzbor(epcs) {
-    var po = {}, n = 0;
-    epcs.forEach(function (e) { var v = rfZivi(e), orgi = {}; v.forEach(function (k) { orgi[k.org_id] = 1; }); if (Object.keys(orgi).length !== 1) return; po[v[0].org_id] = (po[v[0].org_id] || 0) + 1; n++; });
-    return { po: po, n: n };
-  }
-  // baza: del kosov je bil v zadnjih 12 urah že oddan (isti ali sosednji voziček, druga naprava)
-  async function rfZeOddano(ze, izbor) {
-    var ven = {}; ze.forEach(function (z) { (z.epc || []).forEach(function (e) { ven[e] = 1; }); });
-    var ostali = izbor.epcs.filter(function (e) { return !ven[e]; });
-    var ostane = rfStejIzbor(ostali).n, vsehStr = rfStejIzbor(izbor.epcs).po;
-    var izb = await rfOkno({ naslov: 'Že oddano', vrstice: ze.map(function (z) {
-        var vseh = vsehStr[z.org] || 0;
-        return { ime: z.ime || ORGIME[z.org] || 'Stranka', n: z.kosov, cls: 'opoz',
-          opis: [vseh > z.kosov ? stevilo(z.kosov) + ' od ' + stevilo(vseh) : '', (z.listi || []).map(function (l) { return l.stevilka; }).filter(Boolean).join(', '), rfUra(z.cas)].filter(Boolean).join(' · ') };
-      }),
-      gumbi: [{ t: 'Nazaj', v: 0 }, { t: 'Vseeno ustvari', v: 2 }, { t: ostane ? 'Izloči in ustvari' : 'Izloči', v: 1, glavni: true }] });
-    if (izb === 2) { await rfPotrdiIzvedi(false, 0, izbor); return; }
-    if (izb !== 1) return;
-    RF.kljuc = null; rfShrani();   // druga vsebina = nov ključ
-    if (ostane) { await rfPotrdiIzvedi(true, 0, { posnetek: izbor.posnetek, epcs: ostali }); return; }
-    var listi = [];
-    ze.forEach(function (z) { (z.listi || []).forEach(function (l) { listi.push({ org: z.org, note: l.note, stevilka: l.stevilka, kosov: (z.listi || []).length === 1 ? z.kosov : null }); }); });
-    rfOdstraniPoslane(izbor.posnetek);   // čipi, prebrani med klicem, ostanejo
-    RF.rezultat = { listi: listi, ze: true }; rfRisi();
-  }
-  var IKO_RF_KLJUKA = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>';
-  var IKO_RF_ZE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 7v6M12 17h.01"/></svg>';
-  var _rfArhivTok = 0;
-  function rfRisiRezultat(t) {
-    var listi = RF.rezultat.listi, ze = !!RF.rezultat.ze;
-    var naslov = ze ? 'Že oddano' : listi.length === 1 ? 'Spremni list ustvarjen' : 'Ustvarjeni spremni listi';
-    t.innerHTML = '<div class="uc-card rf-rezultat' + (ze ? ' ze' : '') + '"><div class="rf-uspeh"><span class="rf-uspeh-i" aria-hidden="true">' + (ze ? IKO_RF_ZE : IKO_RF_KLJUKA) + '</span><h3 class="sec-h">' + naslov + '</h3></div>' +
-      '<div class="rf-listi">' + listi.map(function (l) { return '<div class="rf-list"><b>' + escape_(l.stevilka || '') + '</b><span>' + escape_(ORGIME[l.org] || '') + '</span><span class="u-sub">' + (l.kosov != null ? sklonKosov(l.kosov) : '') + '</span></div>'; }).join('') + '</div>' +
-      '<div class="rf-rez-akc"><button type="button" class="ur-save" data-rf-tisk>' + IKO_TISK + 'Natisni</button><button type="button" data-rf-arhiv>Spremni listi</button><button type="button" data-rf-nova>Novo skeniranje</button></div></div>';
-    t.querySelector('[data-rf-nova]').addEventListener('click', function () { _rfArhivTok++; RF.rezultat = null; rfRisi(); });   // rfRisiSken sam postavi fokus
-    t.querySelector('[data-rf-arhiv]').addEventListener('click', function () {   // počaka na sveže liste; če oseba vmes odide drugam, ne preskoči
-      var g = this, tk = ++_rfArhivTok, p = RF.rezultat && RF.rezultat.nalaganje;
-      g.disabled = true; g.classList.add('nalaga');
-      Promise.resolve(p).then(function () { if (tk !== _rfArhivTok || $('sec-cipi').classList.contains('hidden')) return; RF.rezultat = null; pojdi('arhiv'); });
-    });
-    t.querySelector('[data-rf-tisk]').addEventListener('click', function () { rfNatisni(listi.map(function (l) { return l.note; }).filter(Boolean), this); });
-  }
-  async function rfNatisni(ids, gumb) {
-    if (!ids.length) return;
-    gumb.disabled = true; gumb.classList.add('nalaga');
-    try {
-      if (ids.some(function (id) { return !LISTI.some(function (l) { return l.id === id; }); })) await naloziListe();
-      var stK = function (l) { var d = String(l.number || '').split('/'); return (parseInt(d[1], 10) || 0) * 1e7 + (parseInt(d[0], 10) || 0); };
-      var listi = LISTI.filter(function (l) { return ids.indexOf(l.id) >= 0; }).sort(function (a, b) { return stK(a) - stK(b); });
-      if (!listi.length) { toast('Spremnih listov ni bilo mogoče naložiti.'); return; }
-      await arhPostavke(listi.map(function (l) { return l.id; }));
-      var boxi = listi.map(function (l) { return { _note: l, _items: _POST_CACHE[l.id] || [] }; });
-      var en = boxi.length === 1, naslov = en ? 'Spremni list ' + (listi[0].number || '') : sklonListov(boxi.length);
-      predogledDokument({ naslov: naslov, docHtml: dokHtml(en ? naslov : 'Spremni listi', boxi.map(spremniTeloHtml)), pdf: function () { return spremniPdfDownload(boxi); } });
-    } catch (e) { toast(napakaBesedilo(e)); }
-    finally { gumb.disabled = false; gumb.classList.remove('nalaga'); }
-  }
-
-  // ── kosi stranke: po artiklih, pogrešani, zgodovina ──
-  function rfSkupine() {
-    var akt = RF.kosi.filter(function (k) { return k.stanje === 'aktiven'; }), poArt = {};
-    akt.forEach(function (k) {
-      var i = rfArtIme(k), kl = (k.article_id || '') + '|' + i;
-      var g = poArt[kl] || (poArt[kl] = { ime: i, kosi: [], pranj: 0, pog: 0 });
-      g.kosi.push(k); g.pranj += k.pranj || 0; if (rfPogresan(k)) g.pog++;
-    });
-    return { akt: akt, poArt: poArt,
-      pog: akt.filter(function (k) { return rfPogresan(k); }),
-      izg: RF.kosi.filter(function (k) { return k.stanje === 'izgubljen'; }),
-      odp: RF.kosi.filter(function (k) { return k.stanje === 'odpisan'; }) };
-  }
-  function rfRisiKosi(t) {
-    if (!RF.kosi) { t.innerHTML = ''; return; }
-    var s = rfSkupine(), sk = Object.keys(s.poArt).map(function (x) { return s.poArt[x]; }).sort(function (a, b) { return b.kosi.length - a.kosi.length || a.ime.localeCompare(b.ime, 'sl'); });
-    var povp = s.akt.length ? Math.round(s.akt.reduce(function (x, k) { return x + (k.pranj || 0); }, 0) / s.akt.length) : 0;
-    var vrstica = function (kljuc, ime, n, meta, razred) {
-      return '<button type="button" class="rf-tv' + (razred ? ' ' + razred : '') + '" data-sk="' + escape_(kljuc) + '"><span class="rf-tv-ime">' + escape_(ime) + '</span><span class="rf-tv-meta">' + escape_(meta) + '</span><b>' + stevilo(n) + '</b><span class="chev" aria-hidden="true">›</span></button>';
-    };
-    var html = '<input type="text" id="rfVnos" class="sc-modal-input rf-vnos rf-isci" placeholder="Skeniraj čip" aria-label="Poišči kos s čipom" autocomplete="off" autocorrect="off" autocapitalize="characters" spellcheck="false">';
-    if (!RF.kosi.length) html += '<div class="rows"><div class="empty"><h3>Brez označenega perila</h3></div></div>';
-    else {
-      html += '<div class="rf-povz"><div class="stat"><div class="stat-num">' + stevilo(s.akt.length) + '</div><div class="stat-lab">Kosov</div></div>' +
-        '<div class="stat"><div class="stat-num">' + stevilo(povp) + '</div><div class="stat-lab">Pranj na kos</div></div>' +
-        '<div class="stat"><div class="stat-num' + (s.pog.length ? ' rf-st-opoz' : '') + '">' + stevilo(s.pog.length) + '</div><div class="stat-lab">Pogrešani</div></div></div>';
-      html += '<div class="rf-tab">';
-      if (s.pog.length) html += vrstica('pog', 'Pogrešani', s.pog.length, '', 'opoz');
-      sk.forEach(function (g, i) { html += vrstica('a' + i, g.ime, g.kosi.length, 'povprečno ' + sklonPranj(Math.round(g.pranj / g.kosi.length)) + (g.pog ? ' · pogrešani ' + g.pog : '')); });
-      if (s.izg.length) html += vrstica('izg', 'Izgubljeni', s.izg.length, '', 'tiho');
-      if (s.odp.length) html += vrstica('odp', 'Odpisani', s.odp.length, '', 'tiho');
-      html += '</div>';
-    }
-    t.innerHTML = html;
-    rfVhod($('rfVnos'), rfDodaj);
-    t.querySelectorAll('.rf-tv').forEach(function (b) {
-      b.addEventListener('click', function () {
-        var k = b.dataset.sk, seznam, naslov;
-        if (k === 'pog') { seznam = s.pog; naslov = 'Pogrešani'; }
-        else if (k === 'izg') { seznam = s.izg; naslov = 'Izgubljeni'; }
-        else if (k === 'odp') { seznam = s.odp; naslov = 'Odpisani'; }
-        else { var g = sk[+k.slice(1)]; seznam = g.kosi; naslov = g.ime; }
-        rfSeznamOdpri(b, naslov, seznam);
-      });
-    });
-  }
-  function rfSeznamOdpri(gumb, naslov, seznam) {
-    var box = document.createElement('div'); box.className = 'rf-okno';
-    var urejeni = seznam.slice().sort(function (a, b) { return String(b.zadnjic || '').localeCompare(String(a.zadnjic || '')); });
-    box.innerHTML = '<div class="rf-kosi">' + urejeni.map(function (k) {
-      var p = rfPogresan(k);
-      return '<button type="button" class="rf-kos" data-id="' + escape_(k.id) + '"><span class="rf-kos-epc">' + escape_(rfKratko(k.epc)) + '</span>' +
-        '<span class="rf-kos-kje' + (p ? ' opoz' : '') + '">' + escape_(p || rfKje(k)) + '</span><span class="rf-kos-pr">' + sklonPranj(k.pranj) + '</span></button>';
-    }).join('') + '</div>';
-    oknoOdpri(gumb, box, function () { return document.querySelector('.rf-tv[data-sk="' + gumb.dataset.sk + '"]'); }, {
-      glava: function () { var h = document.createElement('h3'); h.className = 'sec-h'; h.textContent = naslov + ' · ' + sklonKosov(seznam.length); return h; }
-    });
-    box.querySelectorAll('.rf-kos').forEach(function (b) { b.addEventListener('click', function () { var k = RF.kosi.filter(function (x) { return x.id === b.dataset.id; })[0]; if (k) rfKosOdpri(k); }); });
-  }
   var RF_TIPI = { oznacevanje: 'Označen', prevzem: 'Prevzem', oddaja: 'Oddaja', oznacen: 'Prestavljen', stanje: 'Stanje', madez: 'Madež', ponovno: 'Ponovno pranje' };
   async function rfKosOdpri(k) {
     var w = sme('cipi', 'w');
     var back = document.createElement('div'); back.className = 'sc-modal-back';
     back.innerHTML = '<div class="sc-modal rf-kos-modal" role="dialog" aria-modal="true"><h4>' + escape_(rfArtIme(k)) + '</h4>' +
       '<dl class="okno-dl"><dt>Čip</dt><dd class="rf-epc">' + escape_(k.epc) + '</dd><dt>Stranka</dt><dd>' + escape_(ORGIME[k.org_id || RF.org] || '') + '</dd>' +
-      '<dt>Pranj</dt><dd>' + stevilo(k.pranj || 0) + (k.ponovno_st ? ' · ' + stevilo(k.ponovno_st) + '× ponovno' : '') + '</dd><dt>Kje</dt><dd>' + escape_(rfPogresan(k) || rfKje(k)) + '</dd><dt>Označen</dt><dd>' + escape_(rfDatum(k.created_at)) + '</dd></dl>' +
+      '<dt>Pranj</dt><dd>' + stevilo(k.pranj || 0) + (k.ponovno_st ? ' · ' + stevilo(k.ponovno_st) + '× ponovno' : '') + '</dd><dt>Kje</dt><dd>' + escape_((rfPogresan(k) || rfKje(k, true)).replace(/^./, function (c) { return c.toUpperCase(); })) + '</dd></dl>' +
       (w && k.stanje === 'aktiven' ? '<div class="rf-ozn">' +
         '<button type="button" class="cgrp-btn' + (k.madez ? ' on' : ' ghost') + '" data-ozn="madez" aria-pressed="' + !!k.madez + '">Madež</button>' +
         '<button type="button" class="cgrp-btn' + (k.ponovno ? ' on' : ' ghost') + '" data-ozn="ponovno" aria-pressed="' + !!k.ponovno + '">Ponovno pranje</button></div>' : '') +
       '<div class="rf-zgod"></div>' +
-      '<div class="sc-modal-acts">' + (w ? (k.stanje !== 'aktiven' ? '<button type="button" class="sc-modal-btn ghost" data-st="aktiven">Spet v uporabi</button>' : '<button type="button" class="sc-modal-btn ghost" data-st="izgubljen">Izgubljen</button><button type="button" class="sc-modal-btn ghost" data-st="odpisan">Odpiši</button>') : '') +
-      '<button type="button" class="sc-modal-btn primary" data-zapri>Zapri</button></div></div>';
-    document.body.appendChild(back); _modalA11y(back); requestAnimationFrame(function () { back.classList.add('show'); });
-    var done = false;
-    function zapri() { if (done) return; done = true; back.classList.remove('show'); document.removeEventListener('keydown', onk, true); setTimeout(function () { back.remove(); }, 180); _modalVrniFokus(); }
-    function onk(e) { if (e.key === 'Escape') { e.stopPropagation(); zapri(); } }
-    document.addEventListener('keydown', onk, true);
-    back.addEventListener('click', function (e) { if (e.target === back) zapri(); });
-    back.querySelector('[data-zapri]').addEventListener('click', zapri);
+      '<div class="sc-modal-acts">' + (w ? (k.stanje !== 'aktiven' ? '<button type="button" class="sc-modal-btn ghost" data-st="aktiven">Spet v uporabi</button>' : '<button type="button" class="sc-modal-btn ghost" data-st="izgubljen">Izgubljen</button><button type="button" class="sc-modal-btn ghost" data-st="odpisan">Odpisan</button>') : '') +
+      '</div></div>';
+    if (!w) back.querySelector('.sc-modal-acts').remove();
+    var zapri = obrazecOkno(back);
     // madež / ponovno pranje (rfid_oznaka): gumb ostane v oknu, okno stranke v Perilu se osveži
     back.querySelectorAll('[data-ozn]').forEach(function (b) {
       b.addEventListener('click', async function () {
@@ -11376,7 +10265,6 @@
         logDodaj('Perilo', 'Stanje', (ORGIME[k.org_id || RF.org] || '') + ' · ' + rfArtIme(k) + ' ' + rfKratko(k.epc) + ' · ' + b.dataset.st);
         k.stanje = b.dataset.st; zapri();
         if (typeof RF.poSpremembi === 'function') RF.poSpremembi(k);   // Perilo: okno stranke ostane in se osveži
-        else { if (_okno) oknoZapri(true); rfRisi(); rfPod(); }
       });
     });
     // zgodovina: skeniranja, ki vsebujejo kos (z morebitnim spremnim listom) + redki dogodki
@@ -11397,7 +10285,7 @@
   async function rfStrankaBlok(el, orgId) {
     if (!el) return;
     if (!sme('cipi', 'r')) { el.remove(); return; }
-    var r = await vseVrstice(function (a, b) { return sb.from('rfid_kosi').select('article_id,naziv,stanje,pranj,zadnji_tip,zadnjic').eq('org_id', orgId).range(a, b); });
+    var r = await vseVrstice(function (a, b) { return sb.from('rfid_kosi').select('article_id,naziv,stanje,pranj,zadnji_tip,zadnjic').eq('org_id', orgId).order('id').range(a, b); });
     if (r.error || !(r.data || []).length) { el.remove(); return; }
     var akt = r.data.filter(function (k) { return k.stanje === 'aktiven'; }), po = {}, pog = 0;
     akt.forEach(function (k) { var g = po[k.naziv] || (po[k.naziv] = { n: 0, pr: 0 }); g.n++; g.pr += k.pranj || 0; if (rfPogresan(k)) pog++; });
@@ -11451,19 +10339,19 @@
     const ime = $('mojeIme').value.trim();
     const tel = ($('mojTel') ? $('mojTel').value.trim() : '');
     const kmail = ($('mojKontaktMail') ? $('mojKontaktMail').value.trim() : '');
-    if (!ime) { m.className = 'msg bad show'; m.textContent = 'Vpiši prikazano ime.'; return; }
-    if (kmail && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(kmail)) { m.className = 'msg bad show'; m.textContent = 'Kontaktni e-naslov ni veljaven.'; return; }
+    if (!ime) { m.className = 'msg bad show'; m.textContent = 'Manjka prikazano ime'; return; }
+    if (kmail && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(kmail)) { m.className = 'msg bad show'; m.textContent = 'Kontaktni e-naslov ni veljaven'; return; }
     btn.disabled = true; btn.textContent = 'Shranjujem …';
     const { error } = await sb.from('profiles').update({ full_name: ime, phone: tel || null, contact_email: kmail || null }).eq('id', JAZ);
     btn.disabled = false; btn.textContent = 'Shrani profil';
-    if (error) { m.className = 'msg bad show'; m.textContent = napakaBesedilo(error); return; }
+    if (error) { m.className = 'msg bad show'; m.textContent = napakaKratko(error); return; }
     JAZIME = ime;
     MOJPROFIL.full_name = ime; MOJPROFIL.phone = tel || null; MOJPROFIL.contact_email = kmail || null;
     nastaviWho(ime);
     narisiProfAvatar();   // začetnice sledijo imenu
     zapomniProfil({ email: JAZMAIL, name: ime, avatar: MOJPROFIL.avatar_url || '', uid: JAZ });
     if ($('domovNaslov') && !$('sec-domov').classList.contains('hidden')) $('domovNaslov').textContent = OSEBJE ? (pozdrav() + ', ' + prvoIme()) : $('domovNaslov').textContent;
-    m.className = 'msg show'; m.textContent = 'Profil shranjen.';
+    m.className = 'msg show'; m.textContent = 'Profil shranjen';
   }); }
 
   /* ── Avatar: naloži / odstrani ── */
@@ -11472,8 +10360,8 @@
     var m = $('imeMsg');
     var f = this.files && this.files[0];
     if (!f) return;
-    if (!/^image\//.test(f.type)) { m.className = 'msg bad show'; m.textContent = 'Izberi slikovno datoteko.'; this.value = ''; return; }
-    if (f.size > 5 * 1024 * 1024) { m.className = 'msg bad show'; m.textContent = 'Slika je prevelika (največ 5 MB).'; this.value = ''; return; }
+    if (!/^image\//.test(f.type)) { m.className = 'msg bad show'; m.textContent = 'Izbrana datoteka ni slika'; this.value = ''; return; }
+    if (f.size > 5 * 1024 * 1024) { m.className = 'msg bad show'; m.textContent = 'Slika je prevelika (največ 5 MB)'; this.value = ''; return; }
     m.className = 'msg show'; m.textContent = 'Nalagam sliko …';
     try {
       var blob = await pomanjsajSliko(f, 512).catch(function () { return f; });
@@ -11490,9 +10378,9 @@
       prednaloziAvatar(url);
       narisiProfAvatar();
       zapomniProfil({ email: JAZMAIL, name: JAZIME, avatar: url, uid: JAZ });
-      m.className = 'msg show'; m.textContent = 'Slika shranjena.';
+      m.className = 'msg show'; m.textContent = 'Slika shranjena';
     } catch (err) {
-      m.className = 'msg bad show'; m.textContent = 'Nalaganje ni uspelo: ' + (err && err.message ? err.message : err);
+      m.className = 'msg bad show'; m.textContent = napakaKratko(err);
     }
     this.value = '';
   }); }
@@ -11506,9 +10394,9 @@
       MOJPROFIL.avatar_url = null;
       narisiProfAvatar();
       zapomniProfil({ email: JAZMAIL, name: JAZIME, avatar: '', uid: JAZ });
-      m.className = 'msg show'; m.textContent = 'Slika odstranjena.';
+      m.className = 'msg show'; m.textContent = 'Slika odstranjena';
     } catch (err) {
-      m.className = 'msg bad show'; m.textContent = 'Ni uspelo: ' + (err && err.message ? err.message : err);
+      m.className = 'msg bad show'; m.textContent = napakaKratko(err);
     }
   }); }
 
@@ -11542,11 +10430,11 @@
       p1 = $('chPw1').value,
       p2 = $('chPw2').value;
     const slabo = (t, id) => {
-      m.className = 'msg bad show'; m.textContent = t;
+      m.className = 'msg bad show'; m.textContent = brezPike(t);
       ['curPw', 'chPw1', 'chPw2'].forEach(x => $(x).classList.toggle('polje-napaka', x === id)); if (id) $(id).focus();
     };
     slabo('', ''); m.className = 'msg';
-    if (!cur) { slabo('Vpišite trenutno geslo.', 'curPw'); return; }
+    if (!cur) { slabo('Manjka trenutno geslo.', 'curPw'); return; }
     if (gesloNapaka(p1)) { slabo(gesloNapaka(p1), 'chPw1'); return; }
     if (p1 !== p2) { slabo('Novi gesli se ne ujemata.', 'chPw2'); return; }
     if (p1 === cur) { slabo('Novo geslo mora biti drugačno od starega.', 'chPw1'); return; }
@@ -11577,7 +10465,7 @@
     if (error) { slabo(gesloStreznik(error), jeOmreznaNapaka(error) ? '' : 'chPw1'); return; }
     ['curPw', 'chPw1', 'chPw2'].forEach(id => { $(id).value = ''; });
     m.className = 'msg show';
-    m.textContent = 'Geslo je spremenjeno.';
+    m.textContent = 'Geslo je spremenjeno';
   });
 
   /* ══════════ UPORABNIKI (osebje) ══════════ */
@@ -11631,13 +10519,8 @@
       smeVabiti() ? sb.from('povabila').select('id,koda,vloga,org_id,rfid_dostop,opomba,ustvarjeno,velja_do').is('porabljeno', null).is('preklicano', null).gt('velja_do', new Date().toISOString()).order('ustvarjeno', { ascending: false }) : Promise.resolve({ data: [] })]);
     POVABILA = (rPov && !rPov.error && rPov.data) || [];
     const sPini = new Set(((rPini && rPini.data) || []).map(x => typeof x === 'string' ? x : (x && (x.app_pini_nastavljeni || x.user_id))));
-    let ljudje = rLjudje.data;
-    if (rLjudje.error) { /* super_admin/zaposleni ali last_seen še ni — beri brez njih */
-      const fb = await sb.from('profiles').select('id,email,full_name,is_staff,active,last_login').order('email');
-      if (fb.error) { const fb2 = await sb.from('profiles').select('id,email,full_name,is_staff,active').order('email'); ljudje = fb2.data; }
-      else ljudje = fb.data;
-    }
-    if (!ljudje) {   // vsi poskusi branja niso uspeli → napaka, ne prazno
+    const ljudje = rLjudje.error ? null : rLjudje.data;
+    if (!ljudje) {
       if (!$('usersList').dataset.loaded) {
         $('usersList').innerHTML = '<div class="empty"><h3>Nalaganje ni uspelo</h3><button type="button" class="btn ghost" data-act="users-ponovi" style="margin-top:14px">Poskusi znova</button></div>';
         var _up = $('usersList').querySelector('[data-act="users-ponovi"]');
@@ -11660,14 +10543,14 @@
       const vlogaVal = jeLastnikU ? 'super' : u.super_admin ? 'admin' : u.is_staff ? 'osebje' : u.zaposleni ? 'zaposleni' : 'stranka';
       const ur = vlogaRang(vlogaVal);
       const lahkoUredi = !jaz && !jeLastnikU && mr > ur;   // nadrejeni ureja podrejene; lastnika nihče
-      const naSpletu = !jaz && u.last_seen && (Date.now() - new Date(u.last_seen).getTime()) < 120000;   // pri sebi »vi« (na spletu ste vedno)
+      const naSpletu = !jaz && u.last_seen && (Date.now() - new Date(u.last_seen).getTime()) < 120000;   // pri sebi »ti« (na spletu si vedno)
       const webOn = u.web_dostop !== false;   // privzeto vključen
       const pinSet = sPini.has(u.id);   // ali je PIN nastavljen (koda sama je zgoščena in je portal ne vidi)
       const roleOpts = VLOGE.filter(r => r[2] < mr).sort((a, b) => b[2] - a[2]).map(r => `<option value="${r[0]}"${vlogaVal === r[0] ? ' selected' : ''}>${r[1]}</option>`).join('');
       // Okvirček (Seznam/Mreža po nastavitvi Pogled); klik odpre okno z vlogo, podatki in dejanji.
       // vsak ima značko vloge (vse kartice enako visoke); stranka z imenom podjetja
       const vlogaNapis = vlogaVal === 'stranka' && clanPo[u.id] ? roleIme('stranka') + ' · ' + clanPo[u.id] : roleIme(vlogaVal);
-      const znacke = escape_(vlogaNapis) + (jaz ? '<span class="u-vi"> · vi</span>' : '');
+      const znacke = escape_(vlogaNapis) + (jaz ? '<span class="u-vi"> · ti</span>' : '');
       const ime = u.full_name || u.email || '—';
       const prijava = u.last_login ? datumcas(u.last_login) : '';
       const stikalo = (oznaka, act, on) => `<dt>${oznaka}</dt><dd><button type="button" class="stikalo${on ? ' on' : ''}" role="switch" aria-checked="${on}" aria-label="${oznaka}" data-act="${act}" data-id="${u.id}" data-ime="${escape_(ime)}" data-v="${on ? 0 : 1}"></button></dd>`;
@@ -11681,9 +10564,9 @@
              <option value="">${clanPo[u.id] ? 'Brez stranke' : 'Izberi stranko'}</option>
              ${ORGSEZNAM.map(o => `<option value="${o.id}"${clanPo[u.id] === o.name ? ' selected' : ''}>${escape_(o.name)}</option>`).join('')}
            </select>` : escape_(clanPo[u.id] || '')}</dd>` : ''}
-          ${u.email ? `<dt>E-pošta</dt><dd>${escape_(u.email)}</dd>` : ''}
+          ${u.email ? `<dt>E-naslov</dt><dd>${escape_(u.email)}</dd>` : ''}
           ${prijava ? `<dt>Zadnja prijava</dt><dd>${escape_(prijava)}</dd>` : ''}
-          ${(jaz || lahkoUredi) ? stikalo('Aplikacija', 'web', webOn) : ''}
+          ${(jaz || lahkoUredi) ? stikalo('Spletna aplikacija', 'web', webOn) : ''}
           ${(lahkoUredi && JE_SUPER() && vlogaVal === 'zaposleni') ? stikalo('Aplikacija RFID', 'rfid', !!u.rfid_dostop) + stikalo('Aplikacija Dostava', 'dostava', !!u.dostava_dostop) : ''}
           ${lahkoUredi ? stikalo('Dostop do portala', 'active', !!u.active) : ''}
         </dl>
@@ -11691,7 +10574,7 @@
         ${(jaz || lahkoUredi) ? `<button data-act="ime" data-id="${u.id}" data-ime="${escape_(u.full_name || '')}">Preimenuj</button>` : ''}
         ${(jaz || lahkoUredi) ? `<button data-act="pw" data-id="${u.id}" data-m="${escape_(u.full_name || u.email)}">Novo geslo</button>` : ''}
         ${(jaz || lahkoUredi) ? `<button class="u-pin${pinSet ? ' on' : ''}" data-act="pin" data-id="${u.id}" data-ime="${escape_(u.full_name || '')}">${pinSet ? 'Spremeni PIN' : 'Nastavi PIN'}</button>` : ''}
-        ${(jeLastnik && !jaz) ? `<button class="danger" data-act="del" data-id="${u.id}" data-m="${escape_(u.email || '')}">Izbriši</button>` : ''}
+        ${(jeLastnik && !jaz) ? `<button class="danger" data-act="del" data-id="${u.id}" data-m="${escape_(ime)}">Izbriši</button>` : ''}
         </div>
       </div></div>`;
     }).join('') + '</div>';
@@ -11731,36 +10614,19 @@
       osvezi: function (k) { return k.nextElementSibling; }
     });
   }
-  function opisVloge(v) {
-    if (v === 'super') return 'Super admin — najvišja raven (samo lastnik). Vedno vse pravice.';
-    if (v === 'admin') return 'Admin — pod super adminom; privzeto vidi in ureja vse razen upravljanja pravic.';
-    if (v === 'osebje') return 'Osebje — vidi vse stranke, arhiv, statistiko, prisotnost in katalog. Brez Faktur in Uporabnikov.';
-    if (v === 'zaposleni') return 'Zaposleni — vidi samo svojo prisotnost (svoje ure). Brez ostalih razdelkov.';
-    return 'Stranka — vidi samo svoj arhiv in katalog svojega podjetja. Brez dostopa do osebja.';
-  }
   async function spremeniVlogo(sel) {
     var uid = sel.dataset.role, stara = sel.dataset.cur, nova = sel.value;
     if (!uid || nova === stara) return;
-    var ok = await potrdiModal({
-      naslov: 'Sprememba vloge',
-      sporocilo: 'Zdaj: ' + opisVloge(stara) + '\n\nNova vloga: ' + opisVloge(nova) + '\n\nŽeliš spremeniti vlogo tega uporabnika?',
-      potrdi: 'Spremeni vlogo', preklici: 'Prekliči'
-    });
+    var ok = await potrdiModal({ naslov: 'Spremeni vlogo?', sporocilo: (sel.dataset.ime ? sel.dataset.ime + '\n\n' : '') + roleIme(stara) + ' → ' + roleIme(nova), potrdi: 'Spremeni' });
     if (!ok) { loadUsers(); return; }
     var ime = sel.dataset.ime || '';   // ime iz izbirnika (seznam je zdaj v okvirčkih, izbirnik v oknu)
     await nastaviVlogo(uid, nova, ime);
   }
   async function nastaviVlogo(uid, vloga, ime) {
     var staff = (vloga === 'admin' || vloga === 'osebje' || vloga === 'super');
-    var patch = { is_staff: staff, super_admin: (vloga === 'admin' || vloga === 'super'), zaposleni: vloga === 'zaposleni' };
-    var r = await sb.from('profiles').update(patch).eq('id', uid);
-    if (r && r.error && /(super_admin|zaposleni)/i.test(r.error.message || '')) {
-      // stolpec super_admin ali zaposleni še ne obstaja → shrani vsaj is_staff in opozori
-      r = await sb.from('profiles').update({ is_staff: staff }).eq('id', uid);
-      var manjka = (vloga === 'super' || vloga === 'admin') ? '27_super_admin.sql' : vloga === 'zaposleni' ? '28_zaposleni.sql' : null;
-      if (manjka) { if (vloga !== 'stranka') { try { await sb.from('memberships').delete().eq('user_id', uid); } catch (e) {} } uMsg('Vloga delno spremenjena — najprej zaženi ' + manjka + ' v Supabase.', true); loadUsers(); return; }
-    }
-    if (r && r.error) { uMsg('Ni uspelo: ' + escape_(r.error.message), true); loadUsers(); return; }
+    // aplikaciji RFID in Dostava se zaposlenemu vklopita posebej; ob menjavi vloge ne ostaneta vklopljeni na skrivaj
+    var r = await sb.from('profiles').update({ is_staff: staff, super_admin: (vloga === 'admin' || vloga === 'super'), zaposleni: vloga === 'zaposleni', rfid_dostop: false, dostava_dostop: false }).eq('id', uid);
+    if (r && r.error) { uMsg(escape_(napakaBesedilo(r.error)), true); loadUsers(); return; }
     if (vloga !== 'stranka') { try { await sb.from('memberships').delete().eq('user_id', uid); } catch (e) {} }
     logDodaj('Uporabniki', 'Vloga', (ime ? ime + ': ' : '') + 'nova vloga ' + roleIme(vloga));
     uMsg('Vloga je spremenjena.');
@@ -11773,11 +10639,11 @@
     if (!ok) { loadUsers(); return; }
     if (orgId) {
       const { error } = await sb.from('memberships').insert({ user_id: userId, org_id: orgId, role: 'owner' });
-      if (error && !/duplicate|unique/i.test(error.message || '')) { uMsg('Ni uspelo: ' + escape_(error.message), true); loadUsers(); return; }
+      if (error && !/duplicate|unique/i.test(error.message || '')) { uMsg(escape_(napakaBesedilo(error)), true); loadUsers(); return; }
     }
     let brisi = sb.from('memberships').delete().eq('user_id', userId); if (orgId) brisi = brisi.neq('org_id', orgId);
     const { error: e2 } = await brisi;
-    if (e2) { uMsg('Ni uspelo: ' + escape_(e2.message), true); loadUsers(); return; }
+    if (e2) { uMsg(escape_(napakaBesedilo(e2)), true); loadUsers(); return; }
     logDodaj('Uporabniki', 'Stranka', orgId ? ('Dodeljeno podjetje ' + (ORGIME[orgId] || '')) : 'Odvzet dostop do podjetja');
     uMsg(orgId ? 'Dostop je dodeljen.' : 'Dostop je odvzet.');
     loadUsers();
@@ -11793,36 +10659,25 @@
       const ime = novo.trim();
       const { error } = await sb.from('profiles').update({ full_name: ime || null }).eq('id', id);
       if (!error && id === JAZ) { JAZIME = ime || JAZMAIL; nastaviWho(JAZIME); }
-      uMsg(error ? 'Ni uspelo: ' + escape_(error.message) : 'Ime shranjeno.', !!error);
-      loadUsers();
-      return;
-    }
-    if (act === 'staff') {
-      const {
-        error
-      } = await sb.from('profiles').update({
-        is_staff: btn.dataset.v === '1'
-      }).eq('id', id);
-      if (btn.dataset.v === '1') await sb.from('memberships').delete().eq('user_id', id);
-      uMsg(error ? 'Ni uspelo: ' + escape_(error.message) : 'Vloga je spremenjena.', !!error);
+      uMsg(error ? escape_(napakaBesedilo(error)) : 'Ime je shranjeno', !!error);
       loadUsers();
       return;
     }
     if (act === 'rfid') {   // aplikacija SmartClean RFID na C72 (74_rfid_aplikacija.sql); osebje in admin jo imajo po vlogi
       const { error } = await sb.from('profiles').update({ rfid_dostop: btn.dataset.v === '1' }).eq('id', id);
-      uMsg(error ? 'Ni uspelo: ' + escape_(error.message) : (btn.dataset.v === '1' ? 'Aplikacija RFID vključena.' : 'Aplikacija RFID izključena.'), !!error);
+      uMsg(error ? escape_(napakaBesedilo(error)) : (btn.dataset.v === '1' ? 'Aplikacija RFID je vklopljena.' : 'Aplikacija RFID je izklopljena.'), !!error);
       loadUsers();
       return;
     }
     if (act === 'dostava') {   // voznikova aplikacija dostava.smartclean.si (20261117160000_dostava_voznik.sql); osebje in admin jo imajo po vlogi
       const { error } = await sb.from('profiles').update({ dostava_dostop: btn.dataset.v === '1' }).eq('id', id);
-      uMsg(error ? 'Ni uspelo: ' + escape_(error.message) : (btn.dataset.v === '1' ? 'Aplikacija Dostava vključena.' : 'Aplikacija Dostava izključena.'), !!error);
+      uMsg(error ? escape_(napakaBesedilo(error)) : (btn.dataset.v === '1' ? 'Aplikacija Dostava je vklopljena.' : 'Aplikacija Dostava je izklopljena.'), !!error);
       loadUsers();
       return;
     }
     if (act === 'web') {
       const { error } = await sb.from('profiles').update({ web_dostop: btn.dataset.v === '1' }).eq('id', id);
-      uMsg(error ? 'Ni uspelo: ' + escape_(error.message) : (btn.dataset.v === '1' ? 'Dostop do aplikacije vključen.' : 'Dostop do aplikacije izključen.'), !!error);
+      uMsg(error ? escape_(napakaBesedilo(error)) : (btn.dataset.v === '1' ? 'Dostop do aplikacije je vklopljen.' : 'Dostop do aplikacije je izklopljen.'), !!error);
       loadUsers();
       return;
     }
@@ -11832,13 +10687,7 @@
       } = await sb.from('profiles').update({
         active: btn.dataset.v === '1'
       }).eq('id', id);
-      uMsg(error ? 'Ni uspelo: ' + escape_(error.message) : btn.dataset.v === '1' ? 'Dostop je vklopljen.' : 'Dostop je izklopljen.', !!error);
-      loadUsers();
-      return;
-    }
-    if (act === 'super') {
-      const { error } = await sb.from('profiles').update({ super_admin: btn.dataset.v === '1' }).eq('id', id);
-      uMsg(error ? (/super_admin/i.test(error.message) ? 'Najprej zaženi 27_super_admin.sql v Supabase.' : 'Ni uspelo: ' + escape_(error.message)) : btn.dataset.v === '1' ? 'Uporabnik je zdaj Admin (ima Fakture).' : 'Admin odvzet.', !!error);
+      uMsg(error ? escape_(napakaBesedilo(error)) : btn.dataset.v === '1' ? 'Dostop je vklopljen.' : 'Dostop je izklopljen.', !!error);
       loadUsers();
       return;
     }
@@ -11851,7 +10700,7 @@
       let error = null;
       try { error = (await sb.rpc('nastavi_app_pin', { p_user: id, p_hash: pin ? await pinZgosti(pin) : null })).error; }
       catch (e) { error = { message: (e && e.message) || 'napaka' }; }
-      uMsg(error ? 'Ni uspelo: ' + escape_(error.message) : (pin ? 'PIN nastavljen.' : 'PIN odstranjen.'), !!error);
+      uMsg(error ? escape_(napakaBesedilo(error)) : (pin ? 'PIN je nastavljen' : 'PIN je odstranjen'), !!error);
       if (!error) loadUsers();   // osveži seznam, da se oznaka »PIN nastavljen« takoj posodobi
       return;
     }
@@ -11872,7 +10721,7 @@
       return;
     }
     if (act === 'del') {
-      const _ok = await potrdiModal({ naslov: 'Izbriši račun?', sporocilo: (btn.dataset.m || '') + '\n\nTega ni mogoče razveljaviti.', potrdi: 'Izbriši', nevarno: true });
+      const _ok = await potrdiModal({ naslov: 'Izbriši uporabnika?', sporocilo: (btn.dataset.m || '') + '\n\nTega ni mogoče razveljaviti.', potrdi: 'Izbriši', nevarno: true });
       if (!_ok) {
         btn.disabled = false;
         return;
@@ -11902,7 +10751,7 @@
   function povKartica(p) {
     return '<div class="lcell u-pov"><button class="row has-tag" type="button" data-pov="' + escape_(p.id) + '" style="' + naslovnica(null, p.id) + '" aria-haspopup="dialog">' +
       '<span><span class="row-name"><span class="row-nm">' + escape_(p.opomba || 'Povabilo') + '</span></span><br><span class="row-legal">' + escape_(kodaPrikaz(p.koda)) + '</span>' +
-      '<span class="u-znacke">' + escape_(povVlogaNapis(p)) + '</span></span>' +
+      '<span class="u-znacke">' + escape_(povVlogaNapis(p)) + '<span class="u-cak-tel"> · povabilo do ' + escape_(datumcas(p.velja_do).split(',')[0]) + '</span></span></span>' +
       '<span class="row-pct"></span><span class="num u-prijava u-cak">Povabilo do ' + escape_(datumcas(p.velja_do).split(',')[0]) + '</span><span class="chev" aria-hidden="true">›</span></button><div class="pov-vsebina"></div></div>';
   }
   function povVsebina(p) {
@@ -11954,12 +10803,12 @@
       '<div class="ur-f" data-pov-rfid-polje hidden><span id="povRfidNaslov">Aplikacija RFID</span><button type="button" class="stikalo" role="switch" data-pov-rfid aria-checked="false" aria-labelledby="povRfidNaslov"></button></div>' +
       '<label class="ur-f"><span>Za koga</span><input type="text" data-pov-opomba maxlength="80" autocomplete="off"></label>' +
       '<p class="u-sub ur-msg" data-msg role="status" aria-live="polite"></p>' +
-      '<div class="u-acts"><button type="button" data-preklici>Prekliči</button><button type="button" class="ur-save" data-ustvari>Ustvari povabilo</button></div></div>';
+      '<div class="u-acts obr-akc"><button type="button" data-preklici>Prekliči</button><button type="button" class="ur-save" data-ustvari>Ustvari povabilo</button></div></div>';
     var q = function (s) { return box.querySelector(s); };
     var osvezi = function () { var v = q('[data-pov-vloga]').value; q('[data-pov-org-polje]').hidden = v !== 'stranka'; q('[data-pov-rfid-polje]').hidden = v === 'stranka'; };
     q('[data-pov-vloga]').addEventListener('change', osvezi); osvezi();
     q('[data-pov-rfid]').addEventListener('click', function () { var on = this.getAttribute('aria-checked') !== 'true'; this.setAttribute('aria-checked', on); this.classList.toggle('on', on); });
-    q('[data-preklici]').addEventListener('click', function () { oknoZapri(); });
+    q('[data-preklici]').addEventListener('click', function () { oknoKoncaj(); });
     q('[data-ustvari]').addEventListener('click', async function () {
       var b = this, v = q('[data-pov-vloga]').value, org = q('[data-pov-org]').value, msg = q('[data-msg]');
       if (v === 'stranka' && !org) { napakaObr(msg, 'Izberi stranko.', q('[data-pov-org]')); return; }
@@ -11968,6 +10817,7 @@
       b.disabled = false; b.classList.remove('nalaga');
       if (r.error) { napakaObr(msg, napakaBesedilo(r.error)); return; }
       var p = { id: r.data.id, koda: r.data.koda, velja_do: r.data.velja_do, vloga: v, org_id: v === 'stranka' ? org : null, rfid_dostop: v !== 'stranka' && q('[data-pov-rfid]').getAttribute('aria-checked') === 'true', opomba: q('[data-pov-opomba]').value.trim() || null };
+      if (_okno && _okno.vsebina === box) _okno.varuj = null;   // ustvarjeno: zapiranje ne sprašuje več
       box.innerHTML = povVsebina(p); povVezi(box, p);
       naslov = p.opomba || 'Povabilo';   // tudi ob ponovnem izrisu glave (seznam se osveži)
       var h = _okno && _okno.glava && _okno.glava.querySelector('.sec-h'); if (h) h.textContent = naslov;
@@ -11977,7 +10827,7 @@
     oknoOdpri(gumb, box, function () { return $('nuOdpri'); }, {
       ozko: true,
       glava: function () { var h = document.createElement('h3'); h.className = 'sec-h'; h.textContent = naslov; return h; },
-      obZaprtju: function () { box.innerHTML = ''; }
+      varuj: 'Ustvari povabilo?', obZaprtju: function () { box.innerHTML = ''; }
     });
   }
   { var _no = $('nuOdpri'); if (_no) _no.addEventListener('click', function () { povNovo(_no); }); }
@@ -12124,7 +10974,7 @@
       b.addEventListener('click', async function (e) {
         e.stopPropagation();
         var pr = beriProfile().filter(function (x) { return x.email === b.dataset.forget; })[0];
-        if (!await potrdiModal({ naslov: 'Odstrani profil?', sporocilo: (pr && pr.name) || b.dataset.forget, potrdi: 'Odstrani' })) return;
+        if (!await potrdiModal({ naslov: 'Odstrani profil?', sporocilo: (pr && pr.name) || b.dataset.forget, potrdi: 'Odstrani', nevarno: true })) return;
         pozabiProfil(b.dataset.forget);
         if (beriProfile().length) narisiIzbirnik(); else pokaziPrijavo('');
       });
@@ -12139,7 +10989,6 @@
         lp = document.createElement('button');
         lp.id = 'ppLoginPass'; lp.type = 'button'; lp.className = 'pp-loginpass';
         lp.textContent = 'Prijava z geslom';
-        lp.style.cssText = 'display:block;margin:22px auto 0;background:none;border:none;color:var(--accent,#777);font-size:.92rem;cursor:pointer;text-decoration:underline;text-underline-offset:3px;padding:8px 12px;border-radius:8px;';
         if (grid.parentNode) grid.parentNode.insertBefore(lp, grid.nextSibling);
         lp.addEventListener('click', function () { var z = beriProfile()[0]; pokaziPrijavo(z ? z.email : ''); });   // zadnji uporabljen profil
       }
@@ -12151,8 +11000,10 @@
     return (navigator.onLine === false) || !!(e && e.code === 'TIMEOUT') || /fetch|network|retryable|load failed|timeout|timed out/i.test(t);
   }
   function zagonSporocilo() {
+    if (ZAGON_NAPAKA && ZAGON_NAPAKA.izklopljen) return 'Ta račun je izklopljen.';
+    if (ZAGON_NAPAKA && ZAGON_NAPAKA.zacasna) return 'Portal se trenutno ne odziva. Poskusite znova čez nekaj minut.';
     if (jeOmreznaNapaka(ZAGON_NAPAKA)) return 'Ni povezave s strežnikom. Preverite, ali ima ta naprava internet (ne samo WiFi tiskalnika), nato se prijavite znova.';
-    return 'Prijava na tej napravi je potekla ali je bila preklicana — prijavite se znova.';
+    return 'Prijava na tej napravi je potekla ali je bila preklicana. Prijavite se znova.';
   }
   function pokaziIzbirnik() {
     narisiIzbirnik();
@@ -12199,6 +11050,8 @@
       } catch (e) {
         try { console.warn('[bio] prijava z biometrijo ni uspela:', (e && (e.name + ': ' + e.message)) || e); } catch (_) {}
         var preklic = /NotAllowed|AbortError|abort|timed|timeout|cancel/i.test(((e && e.name) || '') + ' ' + ((e && e.message) || ''));
+        // ključ je bil odstranjen (na drugi napravi ali z računom): ta naprava ga ne ponuja več
+        if (/ni znan/i.test((e && e.message) || '')) { bioOznaci(p.uid, false); odklep(false); pokaziPrijavo(email); return; }
         // Preklic → tiho nazaj na izbirnik (spodaj je stalni gumb »Prijava z geslom«).
         // Prava napaka → naravnost na vpis gesla, prijazno.
         odklep(false);
@@ -12240,23 +11093,23 @@
     for (var i = 0; i < bin.length; i++) b[i] = bin.charCodeAt(i);
     return b.buffer;
   }
-  function nakljucje(n) { var a = new Uint8Array(n || 32); (window.crypto || {}).getRandomValues && window.crypto.getRandomValues(a); return a; }
   /* Vpis (credId) je LOČEN od žetona. Za vsakega uporabnika hranimo NJEGOV žeton,
      da na skupni napravi z več uporabniki biometrija obnovi PRAVEGA uporabnika. */
   /* ── STREŽNIŠKI WebAuthn (kot velika podjetja) ──────────────────────────
      Javni ključi so v bazi; podpis preveri Edge Function »webauthn«. Odjemalec
      ne hrani žetonov ne referenc — le majhno UI zastavico »bio vklopljen«.   */
   function bioVklopljen(uid) { try { return !!(uid && localStorage.getItem('sc-bioon-' + uid)); } catch (e) { return false; } }
-  function bioOznaci(uid, on) { try { if (on) localStorage.setItem('sc-bioon-' + uid, '1'); else localStorage.removeItem('sc-bioon-' + uid); } catch (e) {} }
-  function bioOsveziZetone() { /* ni več lokalnih žetonov — strežnik obvlada sejo */ }
+  // vrednost = id ključa te naprave ('1': vklopljeno v starejši različici, id-ja še ne poznamo)
+  function bioOznaci(uid, on) { try { if (on) localStorage.setItem('sc-bioon-' + uid, typeof on === 'string' ? on : (bioKljuc(uid) || '1')); else localStorage.removeItem('sc-bioon-' + uid); } catch (e) {} }
+  function bioKljuc(uid) { try { var v = localStorage.getItem('sc-bioon-' + uid) || ''; return v === '1' ? '' : v; } catch (e) { return ''; } }
   /* Vse napake pretvori v PRIJAZNO slovensko besedilo — nikoli surovih/tehničnih. */
   function _bioNapaka(e) {
     var n = ((e && e.name) || '') + ' ' + ((e && e.message) || '');
-    if (/NotAllowed|AbortError|abort|timed|timeout|cancel/i.test(n)) return 'Preklicano.';
-    if (/InvalidState|already registered/i.test(n)) return 'Že omogočeno.';
-    if (/NotSupported|not support|SecurityError/i.test(n)) return 'Ta naprava ne podpira biometrije.';
-    if (/network|Failed to fetch|fetch|Load failed|omrežj/i.test(n)) return 'Ni povezave — poskusi znova.';
-    return 'Ni uspelo — poskusi znova.';
+    if (/NotAllowed|AbortError|abort|timed|timeout|cancel/i.test(n)) return 'Preklicano';
+    if (/InvalidState|already registered/i.test(n)) return 'Že omogočeno';
+    if (/NotSupported|not support|SecurityError/i.test(n)) return 'Ta naprava ne podpira biometrije';
+    if (/network|Failed to fetch|fetch|Load failed|omrežj/i.test(n)) return 'Ni povezave z internetom';
+    return 'Ni uspelo';
   }
   async function _fnWebauthn(body) {
     var r = await sb.functions.invoke('webauthn', { body: body });
@@ -12302,21 +11155,22 @@
     if (!bioPodprt()) throw new Error('Ta naprava ne podpira prijave ' + bioZ() + '.');
     var sres = await sb.auth.getSession();
     var session = sres && sres.data && sres.data.session;
-    if (!session) throw new Error('Najprej se prijavi z geslom.');
+    if (!session) throw new Error('Seja je potekla.');
     var beg = await _fnWebauthn({ mode: 'reg-begin' });
     var cred;
     try { cred = await navigator.credentials.create(_waReg2native(beg.options)); }
     catch (e) {
       // Passkey za tega uporabnika že obstaja (na tej/sinhronizirani napravi) → biometrija je že vklopljena.
       if (e && (e.name === 'InvalidStateError' || /already registered/i.test(e.message || ''))) {
-        bioOznaci(session.user.id, true);
+        var znani = (beg.options && beg.options.excludeCredentials) || [];
+        bioOznaci(session.user.id, znani.length === 1 && znani[0].id ? znani[0].id : true);   // en sam ključ računa = ta; »Odstrani s te naprave« potem odstrani samo njega
         zapomniProfil({ email: JAZMAIL, name: JAZIME, avatar: (MOJPROFIL && MOJPROFIL.avatar_url) || '', uid: session.user.id });
         return 'ze';
       }
       throw e;
     }
-    await _fnWebauthn({ mode: 'reg-finish', handle: beg.handle, response: _waRegJSON(cred), label: (navigator.userAgent || '').slice(0, 80) });
-    bioOznaci(session.user.id, true);
+    var kon = await _fnWebauthn({ mode: 'reg-finish', handle: beg.handle, response: _waRegJSON(cred), label: (navigator.userAgent || '').slice(0, 80) });
+    bioOznaci(session.user.id, (kon && kon.id) || cred.id || true);
     zapomniProfil({ email: JAZMAIL, name: JAZIME, avatar: (MOJPROFIL && MOJPROFIL.avatar_url) || '', uid: session.user.id });
     return 'nov';
   }
@@ -12329,11 +11183,12 @@
     if (!fin || !fin.token_hash) throw new Error('Prijava ni uspela.');
     var vo = await sb.auth.verifyOtp({ type: 'magiclink', token_hash: fin.token_hash });
     if (vo.error || !vo.data || !vo.data.session) throw new Error((vo.error && vo.error.message) || 'Seje ni bilo mogoče vzpostaviti.');
+    if (cred.id) bioOznaci(vo.data.session.user.id, cred.id);
     return true;
   }
-  // Odstrani biometrijo tega uporabnika: izbriši VSE njegove passkeye na strežniku + lokalno zastavico.
+  // Odstrani ključ te naprave (naprava, vklopljena v starejši različici, id-ja ne pozna: vsi ključi računa).
   async function bioOdstrani() {
-    try { if (JAZ) await sb.from('webauthn_credentials').delete().eq('user_id', JAZ); } catch (e) {}
+    await _fnWebauthn({ mode: 'odstrani', id: bioKljuc(JAZ) || undefined });
     bioOznaci(JAZ, false);
   }
   // Panel v »Moj račun«.
@@ -12348,25 +11203,24 @@
     }
     prikazi(bioVklopljen(JAZ));                 // takoj (lokalni namig)
     var m = $('bioMsg'); if (m) { m.className = 'msg'; m.textContent = ''; }
-    // Natančno stanje s STREŽNIKA (velja povsod, tudi če je bilo vklopljeno na drugi napravi).
-    try {
-      var r = await sb.from('webauthn_credentials').select('credential_id').eq('user_id', JAZ).limit(1);
-      if (r && !r.error) { var ima = !!(r.data && r.data.length); bioOznaci(JAZ, ima); prikazi(ima); }
-    } catch (e) {}
+    // ključ je bil lahko medtem odstranjen drugje
+    if (!bioVklopljen(JAZ)) return;
+    try { var st = await _fnWebauthn({ mode: 'stanje', id: bioKljuc(JAZ) || undefined }); if (st && st.ok && !st.ta) { bioOznaci(JAZ, false); prikazi(false); } } catch (e) {}
   }
   { var _bon = $('bioOn'); if (_bon) _bon.addEventListener('click', async function () {
     var m = $('bioMsg'); this.disabled = true; var t = this.textContent; this.innerHTML = '<span class="bio-pulse"></span>Potrjevanje …';
-    try { var _st = await bioOmogoci(); if (m) { m.className = 'msg ok show'; m.textContent = (_st === 'ze') ? 'Biometrija je že vklopljena.' : 'Biometrija je vklopljena.'; } await napolniBio(); }
+    try { await bioOmogoci(); await napolniBio(); if (m) { m.className = 'msg ok show'; m.textContent = 'Vklopljeno na tej napravi'; } }
     catch (e) { if (m) { m.className = 'msg bad show'; m.textContent = _bioNapaka(e); } }
     this.disabled = false; this.textContent = t;
   }); }
   { var _bof = $('bioOff'); if (_bof) _bof.addEventListener('click', async function () {
     var m = $('bioMsg'); this.disabled = true; var t = this.textContent; this.textContent = 'Odstranjujem …';
-    try { await bioOdstrani(); if (m) { m.className = 'msg ok show'; m.textContent = 'Biometrija odstranjena.'; } }
-    catch (e) { if (m) { m.className = 'msg bad show'; m.textContent = _bioNapaka(e); } }
+    var spr = '', nap = '';
+    try { await bioOdstrani(); spr = 'Odstranjeno s te naprave'; } catch (e) { nap = _bioNapaka(e); }
     this.disabled = false; this.textContent = t;
     zapomniProfil({ email: JAZMAIL, name: JAZIME, avatar: (MOJPROFIL && MOJPROFIL.avatar_url) || '', uid: JAZ });
     await napolniBio();
+    if (m) { m.className = 'msg show ' + (nap ? 'bad' : 'ok'); m.textContent = nap || spr; }
   }); }
 
   /* ══════════ ADMIN — vloge in pravice (samo lastnik) ══════════ */
@@ -12398,8 +11252,7 @@
         (o.perm[v][s][p] ? ' checked' : '') + (jeSuper ? ' disabled' : '') + '><span></span></label></div>';
     };
     ADMIN_RAZDELKI.forEach(function (s) {
-      if (s[0] === 'konzola') h += '<div class="adm-item"><span class="adm-sec">Konzola</span><span class="adm-only">Samo lastnik</span></div>';   // je ni mogoče dodeliti drugim vlogam
-      else h += vr(s[1], s[0], 'r') + (s[0] === 'dokumenti' ? _PRAV_DOK.slice(1).map(function (p) { return vr(p[1], 'dokumenti', p[0], true); }).join('') : '');
+      if (vlogaMozno(v, s[0])) h += vr(s[1], s[0], 'r') + (s[0] === 'dokumenti' ? _PRAV_DOK.slice(1).map(function (p) { return vr(p[1], 'dokumenti', p[0], true); }).join('') : '');
     });
     return h + '</div></div>';
   }
@@ -12430,11 +11283,14 @@
     if (!_adminSpr) _ADMIN_OSNUTEK = null;
     var o = adminOsnutek();
     if (ADMIN_VLOGE.indexOf(_adminVloga) < 0) _adminVloga = 'osebje';
-    var tabs = '<div class="pris-tabs adm-tabs" id="adminTabs">' + ADMIN_VLOGE.map(function (v) { return '<button type="button" class="pris-tab' + (v === _adminVloga ? ' on' : '') + '" data-av="' + v + '">' + escape_(o.imena[v]) + '</button>'; }).join('') + '</div>';
+    var tabs = '<div class="pris-tabs adm-tabs" id="adminTabs">' + ADMIN_VLOGE.map(function (v) { return '<button type="button" class="pris-tab' + (v === _adminVloga ? ' on' : '') + '" data-av="' + v + '">' + escape_(o.imena[v]) + '</button>'; }).join('') + '</div>' +
+      '<label class="ur-f adm-izb"><span>Vloga</span><select id="adminVloga">' + ADMIN_VLOGE.map(function (v) { return '<option value="' + v + '"' + (v === _adminVloga ? ' selected' : '') + '>' + escape_(o.imena[v]) + '</option>'; }).join('') + '</select></label>';
     body.innerHTML = '' +
       '<div class="adm-top">' + tabs + '</div><div id="adminRolePanel"></div>' +
       '<div class="adm-save"><div class="msg" id="adminMsg" role="status"></div><button type="button" class="btn btn-narrow" id="adminShrani">Shrani pravice</button></div>';
-    body.querySelectorAll('#adminTabs [data-av]').forEach(function (b) { b.addEventListener('click', function () { _adminVloga = b.dataset.av; body.querySelectorAll('#adminTabs [data-av]').forEach(function (x) { x.classList.toggle('on', x === b); }); adminRisiPanel(); }); });
+    var menjaj = function (v) { _adminVloga = v; body.querySelectorAll('#adminTabs [data-av]').forEach(function (x) { x.classList.toggle('on', x.dataset.av === v); }); $('adminVloga').value = v; adminRisiPanel(); };
+    body.querySelectorAll('#adminTabs [data-av]').forEach(function (b) { b.addEventListener('click', function () { menjaj(b.dataset.av); }); });
+    $('adminVloga').addEventListener('change', function () { if (this.value !== _adminVloga) menjaj(this.value); });
     adminRisiPanel();
     var sb2 = $('adminShrani'); if (sb2) sb2.addEventListener('click', adminShrani); adminSpremenjeno(_adminSpr);
   }
@@ -12446,25 +11302,29 @@
     pokaziNalaganje(host);
     var meja = new Date(Date.now() - 183 * 24 * 3600 * 1000).toISOString();
     var r;
-    try { r = await sb.from('audit_log').select('kdo_ime,razdelek,akcija,opis,created_at').gte('created_at', meja).order('created_at', { ascending: false }).limit(1000); } catch (e) { r = { error: e }; }
-    if (r && r.error) { if (!_ADMIN_LOG) host.innerHTML = '<div class="empty"><h3>Nalaganje ni uspelo</h3><p class="u-sub">' + escape_(napakaBesedilo(r.error)) + '</p></div>'; return; }
+    try { r = await vseVrstice(function (a, b) { return sb.from('audit_log').select('id,kdo_ime,razdelek,akcija,opis,created_at').gte('created_at', meja).order('created_at', { ascending: false }).order('id').range(a, b); }); } catch (e) { r = { error: e }; }
+    if (r && r.error) { if (!_ADMIN_LOG) napakaZnova(host, r.error, risiDnevnik); return; }
     _ADMIN_LOG = r.data || [];
     dnevnikIzpisi();
   }
-  function dnevnikIzpisi() {
+  var LOG_KOS = 300, _logKaze = LOG_KOS;
+  function dnevnikIzpisi(vec) {
     var host = $('adminLogList'); if (!host || !_ADMIN_LOG) return;
-    var q = $('adminLogIsci').value.trim().toLowerCase(), dan = '', sk = '';
+    var q = iskBesede($('adminLogIsci').value), dan = '', sk = '';
     $('sec-dnevnik').classList.toggle('brez-podatkov', !_ADMIN_LOG.length);
-    var vrstice = _ADMIN_LOG.filter(function (l) { return !q || ((l.kdo_ime || '') + ' ' + (l.razdelek || '') + ' ' + (l.akcija || '') + ' ' + (l.opis || '')).toLowerCase().indexOf(q) >= 0; });
-    vrstice.forEach(function (l) {
+    var vrstice = _ADMIN_LOG.filter(function (l) { return !q.length || iskUjema(q, (l.kdo_ime || '') + ' ' + (l.razdelek || '') + ' ' + (l.akcija || '') + ' ' + (l.opis || '')); });
+    if (vec !== true) _logKaze = LOG_KOS;
+    var ostane = vrstice.length - _logKaze;
+    vrstice.slice(0, _logKaze).forEach(function (l) {
       var d = isoLokalno(new Date(l.created_at));
       if (d !== dan) { sk += (dan ? '</div>' : '') + '<h3 class="log-dan">' + escape_(danNaslov(d)) + '</h3><div class="log-list">'; dan = d; }
       sk += '<div class="log-row"><span class="log-ura">' + uraMin(l.created_at) + '</span><span class="log-raz">' + escape_(l.razdelek || '') + '</span>' +
         '<span class="log-op">' + (l.akcija ? '<b>' + escape_(l.akcija) + '</b>' + (l.opis ? ' · ' : '') : '') + escape_(l.opis || '') + '</span>' +
         '<span class="log-kdo">' + escape_(l.kdo_ime || 'Osebje') + '</span></div>';
     });
-    host.innerHTML = sk ? sk + '</div>' : '<div class="empty"><h3>' + (q ? 'Ni zadetkov' : 'Ni zapisov') + '</h3></div>';
+    host.innerHTML = sk ? sk + '</div>' + (ostane > 0 ? '<p class="arh-kos-pov"><button type="button" class="link-btn" data-logvec>Starejši zapisi</button></p>' : '') : '<div class="empty"><h3>' + (q.length ? 'Ni zadetkov' : 'Ni zapisov') + '</h3></div>';
     host.dataset.loaded = '1';
+    var lv = host.querySelector('[data-logvec]'); if (lv) lv.addEventListener('click', function () { _logKaze += LOG_KOS; dnevnikIzpisi(true); });
   }
   async function adminShrani() {
     var btn = $('adminShrani'), m = $('adminMsg');
@@ -12479,7 +11339,7 @@
     btn.disabled = true; var t = btn.textContent; btn.textContent = 'Shranjujem …';
     var up = await sb.from('app_config').upsert({ kljuc: 'role_config', vrednost: JSON.stringify(o) }, { onConflict: 'kljuc' });
     btn.disabled = false; btn.textContent = t;
-    if (up && up.error) { m.className = 'msg bad show'; m.textContent = napakaBesedilo(up.error); return; }
+    if (up && up.error) { m.className = 'msg bad show'; m.textContent = napakaKratko(up.error); return; }
     ROLE_CFG = JSON.parse(JSON.stringify(o));
     m.className = 'msg'; m.textContent = ''; adminSpremenjeno(false); toast('Pravice so shranjene');
     try { meni(); } catch (e) {}
@@ -12487,15 +11347,14 @@
 
   /* ══════════ OBVESTILA (konzola) ══════════ */
   var OBV_IKONA = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/></svg>';
-  function obvVerjeni() { try { var a = JSON.parse(localStorage.getItem('sc-obv-seen') || '[]'); return Array.isArray(a) ? a : []; } catch (e) { return []; } }
-  function obvOznaciVerjeno(id) { try { var a = obvVerjeni(); if (a.indexOf(id) < 0) { a.push(id); if (a.length > 200) a = a.slice(-200); localStorage.setItem('sc-obv-seen', JSON.stringify(a)); } } catch (e) {} }
+  // prebrano velja za osebo, ne za napravo (skupna tablica, več računov); 'sc-obv-seen' je skupni seznam starejših različic
+  function obvVerjeni() { try { var a = JSON.parse(localStorage.getItem('sc-obv-seen-' + JAZ) || localStorage.getItem('sc-obv-seen') || '[]'); return Array.isArray(a) ? a : []; } catch (e) { return []; } }
+  function obvOznaciVerjeno(id) { try { var a = obvVerjeni(); if (a.indexOf(id) < 0) { a.push(id); if (a.length > 200) a = a.slice(-200); localStorage.setItem('sc-obv-seen-' + JAZ, JSON.stringify(a)); } } catch (e) {} }
   function obvZaMene(o) { return !o.prejemnik || o.prejemnik === JAZ; }
   // Naloži aktualna obvestila zame (za toaste, zvonec in seznam »za nazaj«).
   async function naloziMojaObvestila() {
     if (!sb) return [];
     var r = await sb.from('obvestila').select('id,naslov,sporocilo,created_at,prejemnik,tip').eq('aktivno', true).order('created_at', { ascending: false }).limit(50);
-    if (r && r.error) { r = await sb.from('obvestila').select('id,naslov,sporocilo,created_at,prejemnik').eq('aktivno', true).order('created_at', { ascending: false }).limit(50); }
-    if (r && r.error) { r = await sb.from('obvestila').select('id,naslov,sporocilo,created_at').eq('aktivno', true).order('created_at', { ascending: false }).limit(50); }
     if (!r || r.error || !r.data) return [];
     return r.data.filter(obvZaMene);
   }
@@ -12523,10 +11382,10 @@
     panel.classList.remove('hidden');
     lst.innerHTML = '<div class="notif-empty">Nalagam …</div>';
     var list = await naloziMojaObvestila();
-    if (!list.length) { lst.innerHTML = '<div class="notif-empty">Ni obvestil.</div>'; }
+    if (!list.length) { lst.innerHTML = '<div class="notif-empty">Ni obvestil</div>'; }
     else {
       lst.innerHTML = list.map(function (o) {
-        var dat = new Date(o.created_at).toLocaleString('sl-SI', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+        var dat = datumcas(o.created_at);
         return '<div class="notif-item">' + (o.naslov ? '<div class="notif-nas">' + escape_(o.naslov) + '</div>' : '') +
           '<div class="notif-txt">' + escape_(o.sporocilo || '') + '</div><div class="notif-dat">' + escape_(dat) + '</div></div>';
       }).join('');
@@ -12553,7 +11412,7 @@
     wrap.appendChild(el);
   }
   // Pojavno obvestilo na sredini z gumbom »V redu« (v vrsti, eno naenkrat).
-  var _obvMq = [], _obvMon = false;
+  var _obvMq = [], _obvMon = false, _obvCaka = null;
   function narisiModalObvestilo(o) {
     if (!o || obvVerjeni().indexOf(o.id) >= 0) return;
     if (_obvMq.some(function (x) { return x.id === o.id; })) return;
@@ -12561,8 +11420,9 @@
     _obvMq.push(o); obvModalNaprej();
   }
   function obvModalNaprej() {
-    if (_obvMon) return;
-    var o = _obvMq.shift(); if (!o) return;
+    if (_obvMon || !_obvMq.length) return;
+    if (zaposlenZDelom()) { clearTimeout(_obvCaka); _obvCaka = setTimeout(obvModalNaprej, 2500); return; }   // ne čez odprto vprašanje ali obrazec
+    var o = _obvMq.shift(); if (obvVerjeni().indexOf(o.id) >= 0) { obvModalNaprej(); return; }
     _obvMon = true;
     var back = document.createElement('div');
     back.className = 'sc-modal-back'; back.setAttribute('data-obvm', o.id);
@@ -12580,7 +11440,7 @@
       document.removeEventListener('keydown', onKey);
       setTimeout(function () { if (back.parentNode) back.parentNode.removeChild(back); _obvMon = false; obvModalNaprej(); }, 180);
     }
-    function onKey(e) { if (e.key === 'Escape' || e.key === 'Enter') { e.preventDefault(); zapri(); } }
+    function onKey(e) { if ((e.key === 'Escape' || e.key === 'Enter') && modalVrhnji(back)) { e.preventDefault(); zapri(); } }
     back.querySelector('[data-ok]').addEventListener('click', function (e) { e.stopPropagation(); zapri(); });
     back.addEventListener('click', function (e) { if (e.target === back) zapri(); });
     document.addEventListener('keydown', onKey);
@@ -12619,9 +11479,12 @@
      Spremni listi in čipi, ki jih spremeni druga naprava, se pokažejo sami (realtime); nov list
      za trenutek zasveti. Rezerva: ob vrnitvi v zavihek in vsaki 2 min, ko živa povezava ne deluje.
      Med urejanjem (odprto okno, vnos) prikaz počaka — podatki se osvežijo, slika šele po urejanju. */
-  var _zivKanal = null, _zivZivo = false, _zivT = null, _zivRfT = null, _zivZadnje = Date.now();
+  var _zivKanal = null, _zivZivo = false, _zivBil = false, _zivT = null, _zivRfT = null, _zivOrgT = null, _zivZadnje = Date.now();
   function narociZivo() {
-    if (!sb || !OSEBJE || _zivKanal) return;
+    if (!sb || _zivKanal || JE_ZAPOSLENI()) return;
+    _zivKanal = true;
+    document.addEventListener('visibilitychange', function () { if (!document.hidden && Date.now() - _zivZadnje > 60000) zivVse(); });
+    if (!OSEBJE) return;
     try {
       sb.auth.getSession().then(function (s) {
         try { var tok = s && s.data && s.data.session && s.data.session.access_token; if (tok && sb.realtime && sb.realtime.setAuth) sb.realtime.setAuth(tok); } catch (e) {}
@@ -12631,11 +11494,18 @@
           .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'rfid_dogodki' }, zivCipi)
           .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'rfid_seje' }, zivCipi)
           .on('postgres_changes', { event: '*', schema: 'public', table: 'dostave' }, zivDostave)
-          .subscribe(function (st) { _zivZivo = st === 'SUBSCRIBED'; });
+          .on('postgres_changes', { event: '*', schema: 'public', table: 'dostave_voznje' }, zivDostave)
+          .on('postgres_changes', { event: '*', schema: 'public', table: 'orgs' }, zivStranke)
+          .subscribe(function (st) { _zivZivo = st === 'SUBSCRIBED'; if (!_zivZivo) return; if (_zivBil) zivVse(); _zivBil = true; });
       });
     } catch (e) {}
-    document.addEventListener('visibilitychange', function () { if (!document.hidden && Date.now() - _zivZadnje > 60000) { zivListi(); zivCipi(); } });
-    setInterval(function () { if (!document.hidden && !_zivZivo && Date.now() - _zivZadnje > 120000) { zivListi(); zivCipi(); } }, 30000);
+    setInterval(function () { if (!document.hidden && !_zivZivo && Date.now() - _zivZadnje > 120000) zivVse(); }, 30000);
+  }
+  // Po spanju, izpadu povezave ali vrnitvi v zavihek: spremembe vmes niso prišle, zato se vse prebere znova.
+  function zivVse() { pozabiPostavke(); zivListi(); if (OSEBJE) { zivCipi(); zivStranke(); zivDostave(); } }
+  function zivStranke() {   // stranko doda ali preimenuje kdo drug
+    pozabiDeli(); clearTimeout(_zivOrgT);
+    _zivOrgT = setTimeout(async function () { var prej = JSON.stringify(ORGVSE); await naloziOrge(); if (JSON.stringify(ORGVSE) !== prej) zivNarisi([]); }, 800);
   }
   // voznik potrdi v dostava.smartclean.si → koledar (če je bil odprt) se osveži sam
   var _zivDostT = null;
@@ -12649,12 +11519,23 @@
     try { await naloziListe(); } catch (e) { return; }
     zivNarisi(LISTI.filter(function (l) { return !prej[l.id]; }).map(function (l) { return l.id; }));
   }
+  var _zivRisT = null, _zivNovi = [];   // izris čaka na svoji uri: nova sprememba ga ne prekliče
+  // Izris počaka, dokler kdo kaj vpisuje. Odprt list, ki se le bere, se osveži skupaj s seznamom; filtri v glavi niso delo.
+  function zivCaka() {
+    var a = document.activeElement, bere = _okno && !_okno.zapiram && (_secZdaj === 'fakture' || (_okno.vsebina._note && !listSeUreja(_okno)));
+    return !!(document.querySelector('.sc-modal-back') || (_okno && !bere) || (a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) && a.type !== 'search' && !a.closest('.filtri')));
+  }
   function zivNarisi(novi) {
-    var sec = document.querySelector('.sec:not(.hidden)'), id = sec && sec.id;
-    if (id !== 'sec-arhiv' && id !== 'sec-domov') return;   // drugi razdelki preberejo sveže liste ob odprtju
-    if (zaposlenZDelom()) { clearTimeout(_zivT); _zivT = setTimeout(function () { zivNarisi(novi); }, 3000); return; }
+    clearTimeout(_zivRisT);
+    var id = _secZdaj;
+    if (['arhiv', 'domov', 'fakture', 'stranke'].indexOf(id) < 0 || (id === 'arhiv' && _arhVKosu) || (id === 'stranke' && _strVKosu)) { _zivNovi = []; return; }   // drugi razdelki preberejo sveže liste ob odprtju
+    _zivNovi = _zivNovi.concat(novi || []);
+    if (zivCaka()) { _zivRisT = setTimeout(zivNarisi, 3000); return; }
+    novi = _zivNovi; _zivNovi = [];
+    if (id === 'fakture') { nalozifakture(true); return; }
     var sy = window.scrollY;
-    if (id === 'sec-arhiv') risiArhiv(); else risiPregled(true);
+    if (id === 'arhiv') risiArhiv(); else if (id === 'stranke') render(); else risiPregled(true);
+    osveziOdprtList();
     requestAnimationFrame(function () {
       window.scrollTo(0, sy);
       (novi || []).forEach(function (nid) {
@@ -12670,27 +11551,39 @@
     _zivRfT = setTimeout(function () {
       var sec = $('sec-cipi'); if (!sec || sec.classList.contains('hidden')) { RF.kosi = null; return; }
       if (!_okno && !document.querySelector('.sc-modal-back')) perNaloziPregled().then(perRisi, function () {});   // Perilo: kartice strank
-      if (RF.sken.length) { rfPozabi(RF.sken); var p = rfIsci(true); if (p && p.catch) p.catch(rfIsciNapaka); }
-      if (RF.nacin === 'kosi' && RF.org && !_okno && !document.querySelector('.sc-modal-back')) {
-        rfNalozi(RF.org).then(function (ok) { if (ok) { rfRisi(); rfPod(); } }, function () {});
-      }
     }, 900);
   }
   /* ── Potisnjena osvežitev vseh (po posodobitvi portala) ── */
   async function preberiReload() {
     try { var r = await sb.from('app_config').select('vrednost').eq('kljuc', 'reload').maybeSingle(); if (r && r.data) _reloadVal = r.data.vrednost; } catch (e) {}
   }
+  /* ── Nov dan ── zavihek, odprt čez polnoč: dan, ki je bil »danes«, se premakne na nov danes; samodejna tema sledi uri */
+  var _danZdaj = danes10();
+  function noviDan() {
+    var d = danes10(), prej = _danZdaj;
+    if (temaPref() === 'auto') uporabiTemo();
+    if (d === prej) return;
+    if (zaposlenZDelom()) return;   // poskusi znova čez minuto
+    _danZdaj = d;
+    if (_prisDan === prej) _prisDan = d;
+    if (DOST.dan === prej) { if (DOST.mesec === prej.slice(0, 7)) DOST.mesec = d.slice(0, 7); DOST.dan = d; }
+    if (_ucDonutMonth === prej.slice(0, 7)) _ucDonutMonth = d.slice(0, 7);
+    if (!JAZ || !$('app').classList.contains('show')) return;
+    if (_secZdaj === 'domov') risiPregled(true); else if (_secZdaj === 'prisotnost') prisObdobje(); else if (_secZdaj === 'dostave') risiDostave(); else if (_secZdaj === 'arhiv') risiArhiv();
+  }
+  setInterval(function () { if (!document.hidden) noviDan(); }, 60000);
+  document.addEventListener('visibilitychange', function () { if (!document.hidden) noviDan(); });
   // Med urejanjem (odprto okno, potrditev, vnos v polje) osvežitev počaka — prej je takoj
   // osvežila stran in napol vpisan spremni list ali opomba sta se izgubila.
   function zaposlenZDelom() {
     var a = document.activeElement;
-    return !!(_okno || document.querySelector('.sc-modal-back') || (a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) && a.type !== 'search'));
+    return !!(_okno || document.querySelector('.sc-modal-back') || (a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) && a.type !== 'search' && !a.closest('.filtri')));
   }
   var _osveziCaka = null;
   async function osveziAplikacijo() {
     if (zaposlenZDelom()) {
       if (!_osveziCaka) {
-        toast('Na voljo je nova različica portala — osvežim, ko zaključiš urejanje.');
+        toast('Nova različica portala se naloži po koncu urejanja');
         _osveziCaka = setInterval(function () { if (!zaposlenZDelom()) { clearInterval(_osveziCaka); _osveziCaka = null; osveziAplikacijo(); } }, 4000);
       }
       return;
@@ -12711,13 +11604,13 @@
   }
   { var _prb = $('pushRefreshBtn'); if (_prb) _prb.addEventListener('click', async function () {
     var m = $('pushRefreshMsg');
-    var ok = await potrdiModal({ naslov: 'Osveži aplikacijo vsem', sporocilo: 'Vsi trenutno prijavljeni uporabniki bodo v nekaj sekundah samodejno osveženi in naložijo novo različico. Nadaljujem?', potrdi: 'Osveži vsem', preklici: 'Prekliči' });
+    var ok = await potrdiModal({ naslov: 'Osveži portal vsem?', sporocilo: 'Vsem prijavljenim se v nekaj sekundah naloži nova različica.', potrdi: 'Osveži vsem', preklici: 'Prekliči' });
     if (!ok) return;
     this.disabled = true; var t = this.textContent; this.textContent = 'Pošiljam …';
     var val = String(Date.now());
     var r = await sb.from('app_config').upsert({ kljuc: 'reload', vrednost: val }, { onConflict: 'kljuc' });
     this.disabled = false; this.textContent = t;
-    if (r && r.error) { m.className = 'msg bad show'; m.textContent = /app_config|relation|column/i.test(r.error.message || '') ? 'Najprej zaženi 29_app_config.sql v Supabase.' : 'Ni uspelo: ' + r.error.message; return; }
+    if (r && r.error) { m.className = 'msg bad show'; m.textContent = napakaKratko(r.error); return; }
     _reloadVal = val; // da se pošiljatelj ne osveži sam
     m.className = 'msg show'; m.textContent = 'Osvežitev je poslana. Uporabniki se osvežijo v nekaj sekundah.';
   }); }
@@ -12741,14 +11634,12 @@
   async function risiKonzola() {
     var list = $('konzList'); if (!list) return;
     try { await naloziKonzUporabnike(); } catch (e) {}
-    list.innerHTML = '<div class="konz-txt">Nalagam …</div>';
+    if (!list.firstChild) list.innerHTML = NALAGANJE;
     var r = await sb.from('obvestila').select('id,naslov,sporocilo,aktivno,created_at,prejemnik,tip').order('created_at', { ascending: false }).limit(50);
-    if (r && r.error) { r = await sb.from('obvestila').select('id,naslov,sporocilo,aktivno,created_at,prejemnik').order('created_at', { ascending: false }).limit(50); }
-    if (r && r.error) { r = await sb.from('obvestila').select('id,naslov,sporocilo,aktivno,created_at').order('created_at', { ascending: false }).limit(50); }
-    if (!r || r.error) { list.innerHTML = '<div class="konz-txt">Napaka pri nalaganju.</div>'; return; }
-    if (!r.data || !r.data.length) { list.innerHTML = '<div class="konz-txt">Ni še poslanih obvestil.</div>'; return; }
+    if (r.error) { napakaZnova(list, r.error, risiKonzola); return; }
+    if (!(r.data || []).length) { list.innerHTML = '<p class="u-sub">Ni še poslanih obvestil</p>'; return; }
     list.innerHTML = r.data.map(function (o) {
-      var dat = new Date(o.created_at).toLocaleString('sl-SI', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+      var dat = datumcas(o.created_at);
       var komu = o.prejemnik ? ('za: ' + escape_(_konzImena[o.prejemnik] || 'uporabnika')) : 'vsem';
       var oblika = (o.tip === 'modal') ? ' · pojavno okno' : '';
       return '<div class="konz-row' + (o.aktivno ? '' : ' off') + '" data-id="' + o.id + '">' +
@@ -12761,40 +11652,37 @@
         '</div></div>';
     }).join('');
     list.querySelectorAll('.k-tog').forEach(function (b) { b.addEventListener('click', async function () {
-      await sb.from('obvestila').update({ aktivno: b.dataset.ak !== '1' }).eq('id', b.dataset.id); risiKonzola();
+      b.disabled = true;
+      var u = await sb.from('obvestila').update({ aktivno: b.dataset.ak !== '1' }).eq('id', b.dataset.id);
+      if (u.error) { toast(napakaBesedilo(u.error)); b.disabled = false; return; }
+      risiKonzola();
     }); });
     list.querySelectorAll('.k-del').forEach(function (b) { b.addEventListener('click', async function () {
-      await sb.from('obvestila').delete().eq('id', b.dataset.id); risiKonzola();
+      var o = r.data.filter(function (x) { return x.id === b.dataset.id; })[0]; if (!o) return;
+      if (!await potrdiModal({ naslov: 'Izbriši obvestilo?', sporocilo: o.naslov || o.sporocilo, potrdi: 'Izbriši', nevarno: true })) return;
+      var u = await sb.from('obvestila').delete().eq('id', o.id);
+      if (u.error) { toast(napakaBesedilo(u.error)); return; }
+      risiKonzola();
+      toast('Obvestilo je izbrisano', { besedilo: 'Razveljavi', ob: async function () {   // isti zapis z istim id: kdor ga je prebral, ga ne dobi znova
+        var v = await sb.from('obvestila').insert(o); if (v.error) toast(napakaBesedilo(v.error)); risiKonzola();
+      } });
     }); });
   }
   { var _kf = $('konzForm'); if (_kf) _kf.addEventListener('submit', async function (e) {
     e.preventDefault();
-    var m = $('konzMsg'), btn = $('konzBtn');
+    var m = $('konzMsg'), btn = $('konzBtn'), obr = this; obr._id = obr._id || novUuid();   // ponovni poskus pošlje isto obvestilo
     var nas = $('konzNas').value.trim(), txt = $('konzTxt').value.trim();
     var komu = $('konzKomu') ? $('konzKomu').value : '';
     var tip = ($('konzTip') && $('konzTip').value === 'modal') ? 'modal' : 'toast';
-    if (!txt) { m.className = 'msg bad show'; m.textContent = 'Vpiši sporočilo.'; return; }
+    if (!txt) { m.className = 'msg bad show'; m.textContent = 'Vpiši sporočilo'; return; }
     btn.disabled = true; btn.textContent = 'Pošiljam …';
-    var base = { naslov: nas || null, sporocilo: txt, aktivno: true, prejemnik: komu || null };
-    var tipManjka = false;
-    var r = await sb.from('obvestila').insert(Object.assign({}, base, { tip: tip })).select('id,naslov,sporocilo,created_at,prejemnik,tip').single();
-    if (r && r.error && /\btip\b/i.test(r.error.message || '')) {
-      tipManjka = true;
-      r = await sb.from('obvestila').insert(base).select('id,naslov,sporocilo,created_at,prejemnik').single();
-    }
-    if (r && r.error && /prejemnik/i.test(r.error.message || '')) {
-      if (komu) { btn.disabled = false; btn.textContent = 'Pošlji'; m.className = 'msg bad show'; m.textContent = 'Za pošiljanje eni osebi najprej zaženi 26_obvestila_prejemnik.sql v Supabase.'; return; }
-      r = await sb.from('obvestila').insert({ naslov: nas || null, sporocilo: txt, aktivno: true }).select('id,naslov,sporocilo,created_at').single();
-    }
+    var r = await sb.from('obvestila').upsert({ id: obr._id, naslov: nas || null, sporocilo: txt, aktivno: true, prejemnik: komu || null, tip: tip }, { onConflict: 'id' }).select('id,naslov,sporocilo,created_at,prejemnik,tip').single();
     btn.disabled = false; btn.textContent = 'Pošlji';
-    if (r && r.error) { m.className = 'msg bad show'; m.textContent = 'Ni uspelo: ' + r.error.message; return; }
-    $('konzNas').value = ''; $('konzTxt').value = ''; if ($('konzKomu')) $('konzKomu').value = ''; if ($('konzTip')) $('konzTip').value = 'toast';
-    if (tipManjka && tip === 'modal') {
-      m.className = 'msg bad show'; m.textContent = 'Poslano kot navadno obvestilo. Za pojavna okna najprej zaženi 30_obvestila_tip.sql v Supabase.';
-    } else {
-      m.className = 'msg show'; m.textContent = komu ? ('Obvestilo je poslano uporabniku ' + (_konzImena[komu] || '') + '.') : 'Obvestilo je poslano vsem uporabnikom.';
-    }
-    if (r && r.data) { if (tipManjka) r.data.tip = 'toast'; if (!r.data.prejemnik || r.data.prejemnik === JAZ) obvPrikazi(r.data); } // pokaži pošiljatelju le, če je zanj
+    if (r.error) { m.className = 'msg bad show'; m.textContent = napakaKratko(r.error); return; }
+    obr._id = null; $('konzNas').value = ''; $('konzTxt').value = ''; $('konzKomu').value = ''; $('konzTip').value = 'toast';
+    m.className = 'msg'; m.textContent = '';
+    toast(komu ? 'Obvestilo je poslano · ' + (_konzImena[komu] || '') : 'Obvestilo je poslano vsem');
+    if (obvZaMene(r.data)) obvPrikazi(r.data);   // pošiljatelju le, če je zanj
     risiKonzola();
   }); }
 
@@ -12804,18 +11692,15 @@
     if (bioVklopljen(JAZ)) return;
     var kljuc = 'sc-bioask-' + JAZ;
     try { if (localStorage.getItem(kljuc)) return; } catch (e) {}
-    try { localStorage.setItem(kljuc, '1'); } catch (e) {}
-    var el = $('bioPromo'); if (!el) return;
-    setTimeout(function () { el.classList.remove('hidden'); }, 700);
+    // ne čez okno ali polje, v katerem uporabnik že dela
+    setTimeout(async function pokazi() {
+      if (zaposlenZDelom()) { setTimeout(pokazi, 3000); return; }
+      try { localStorage.setItem(kljuc, '1'); } catch (e) {}
+      if (!await potrdiModal({ naslov: 'Prijava ' + bioZ(), potrdi: 'Omogoči', preklici: 'Ne zdaj' })) return;
+      try { await bioOmogoci(); toast('Prijava ' + bioZ() + ' je vklopljena'); napolniBio(); }
+      catch (e) { toast(_bioNapaka(e)); }
+    }, 700);
   }
-  function zapriPromoBio() { var el = $('bioPromo'); if (el) el.classList.add('hidden'); }
-  { var _bpo = $('bioPromoOn'); if (_bpo) _bpo.addEventListener('click', async function () {
-    var m = $('bioPromoMsg'); this.disabled = true; var t = this.textContent; this.innerHTML = '<span class="bio-pulse"></span>Potrjevanje …';
-    try { await bioOmogoci(); if (m) { m.className = 'msg'; m.textContent = ''; } zapriPromoBio(); }
-    catch (e) { if (m) { m.className = 'msg bad show'; m.textContent = _bioNapaka(e); } }
-    this.disabled = false; this.textContent = t;
-  }); }
-  { var _bpl = $('bioPromoLater'); if (_bpl) _bpl.addEventListener('click', zapriPromoBio); }
 
   /* ══════════ RAZKRIJ GESLO (očesce na vseh poljih za geslo) ══════════ */
   var _OKO = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/></svg>';
@@ -12867,8 +11752,8 @@
       }
       // Seja je bila ukinjena drugje (drug zavihek, potečen žeton): namesto praznih seznamov prijava.
       if (event === 'SIGNED_OUT' && $('app') && $('app').classList.contains('show')) { setTimeout(function () { location.reload(); }, 50); return; }
-      // Face ID: ob prijavi/osvežitvi posodobi žeton tega uporabnika, da ostane veljaven.
-      if ((event === 'TOKEN_REFRESHED' || event === 'SIGNED_IN') && session) { try { bioOsveziZetone(session); } catch (e) {} }
+      // seja je spet veljavna (osvežitev med izpadom ni uspela): seznami in živi kanal
+      if (event === 'TOKEN_REFRESHED' && POV.brezSeje) { POV.brezSeje = false; setTimeout(function () { try { if (OSEBJE) { zivListi(); zivCipi(); } } catch (e) {} }, 0); }
     });
     // Takoj pokaži pravi zaslon (brez utripa napačnega). Če je to obnovitev gesla,
     // spodnji onAuthStateChange to prepiše na obrazec za novo geslo.
@@ -12888,7 +11773,7 @@
         try { if (await start() !== false) { if (_urlKoda && REG_IMA) povabiloPriSeji(_urlKoda); return; } } catch (e) { ZAGON_NAPAKA = e; }
         _zagonMsg = zagonSporocilo();
         // neveljavna seja (ne le brez povezave) → pozabi jo na tej napravi, da se ne ponavlja
-        if (!jeOmreznaNapaka(ZAGON_NAPAKA)) { try { await sb.auth.signOut({ scope: 'local' }); } catch (e) {} }
+        if (!jeOmreznaNapaka(ZAGON_NAPAKA) && !(ZAGON_NAPAKA && ZAGON_NAPAKA.zacasna)) { try { await sb.auth.signOut({ scope: 'local' }); } catch (e) {} }
       }
       if (!recovery) {
         if (_urlKoda && REG_IMA) regOdpri(_urlKoda);

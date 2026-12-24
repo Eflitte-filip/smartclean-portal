@@ -107,10 +107,9 @@ async function obravnavaj(req: Request): Promise<Response> {
 
   // Ali tarča (id) pripada lastniku? Lastnika sme spreminjati samo lastnik sam.
   async function tarcaJeLastnik(id: string): Promise<boolean> {
-    try {
-      const { data } = await admin.auth.admin.getUserById(id);
-      return (data?.user?.email ?? "").trim().toLowerCase() === LASTNIK;
-    } catch { return false; }
+    const { data, error } = await admin.auth.admin.getUserById(id);
+    if (error || !data?.user) throw new Error("računa ni bilo mogoče preveriti");   // v dvomu ne spreminjamo ničesar
+    return (data.user.email ?? "").trim().toLowerCase() === LASTNIK;
   }
 
   // ── 2. kaj želi ──────────────────────────────────────────────────
@@ -150,14 +149,20 @@ async function obravnavaj(req: Request): Promise<Response> {
     const osebje = vloga === "osebje" || vloga === "admin";
     const orgId = vloga === "stranka" && telo.orgId ? String(telo.orgId) : null;
 
-    // sprožilec je profil že ustvaril; dopolnimo vlogo
-    await admin.from("profiles")
-      .update({ is_staff: osebje, super_admin: vloga === "admin", zaposleni: vloga === "zaposleni", active: true }).eq("id", id);
-
-    if (!osebje && orgId) {
+    // sprožilec je profil že ustvaril; dopolnimo vlogo. Če to ne uspe, računa brez vloge ne pustimo.
+    const { data: prof, error: nProf } = await admin.from("profiles")
+      .update({ is_staff: osebje, super_admin: vloga === "admin", zaposleni: vloga === "zaposleni", active: true })
+      .eq("id", id).select("id");
+    let nVez = nProf?.message ?? (prof?.length ? "" : "profila ni");
+    if (!nVez && !osebje && orgId) {
       const { error: nClan } = await admin.from("memberships")
         .insert({ user_id: id, org_id: orgId, role: "owner" });
-      if (nClan) return odgovor({ napaka: "Račun je nastal, vezava na stranko pa ne: " + nClan.message }, 500);
+      if (nClan) nVez = nClan.message;
+    }
+    if (nVez) {
+      console.error("račun brez vloge", nVez);
+      await admin.auth.admin.deleteUser(id);
+      return odgovor({ napaka: "Računa ni bilo mogoče ustvariti. Poskusite znova." }, 500);
     }
 
     return odgovor({ ok: true, email, geslo: novo, id });
@@ -204,8 +209,8 @@ async function obravnavaj(req: Request): Promise<Response> {
 
     // ne dovolimo, da ostane sistem brez osebja
     const { data: tarca } = await admin
-      .from("profiles").select("is_staff").eq("id", id).maybeSingle();
-    if (tarca?.is_staff) {
+      .from("profiles").select("is_staff,active").eq("id", id).maybeSingle();
+    if (tarca?.is_staff && tarca.active) {
       const { count } = await admin
         .from("profiles").select("id", { count: "exact", head: true })
         .eq("is_staff", true).eq("active", true);

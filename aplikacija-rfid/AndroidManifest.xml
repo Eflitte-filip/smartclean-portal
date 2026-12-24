@@ -4,8 +4,8 @@
      kot lastnik naprave (adb shell dpm set-device-owner si.smartclean.rfid/.Skrbnik). -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="si.smartclean.rfid"
-    android:versionCode="10"
-    android:versionName="1.9">
+    android:versionCode="11"
+    android:versionName="1.10">
 
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="34" />
 

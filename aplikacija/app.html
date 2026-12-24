@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8" />
 <!-- {{OPOZORILO}} -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://*.supabase.co; font-src 'self' data:; connect-src 'self' https://*.supabase.co wss://*.supabase.co; frame-src 'self' data: blob:; base-uri 'none'; form-action 'none'; object-src 'none'" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://*.supabase.co; font-src 'self' data:; connect-src 'self' https://portal.smartclean.si https://*.supabase.co wss://*.supabase.co; frame-src 'self' data: blob:; base-uri 'none'; form-action 'none'; object-src 'none'" />
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
 <title>{{NASLOV}}</title>
 <link rel="manifest" href="manifest.json" />
@@ -27,6 +27,12 @@
   }catch(e){}
   try{ document.documentElement.classList.add("sc-booting"); }catch(e){}
   try{ if(window.navigator.standalone === true || (window.matchMedia && matchMedia("(display-mode: standalone)").matches)) document.documentElement.classList.add("sc-sam"); }catch(e){}
+  /* širok zaslon (tablica) = dva stolpca. Razred namesto @media: ob odprti tipkovnici se okno zniža, postavitev pa mora ostati. */
+  window.scSirina = function(){
+    var a = document.activeElement; if(a && /^(INPUT|TEXTAREA)$/.test(a.tagName) && !/^(checkbox|date)$/.test(a.type)) return;
+    document.documentElement.classList.toggle("sirok", window.innerWidth >= 900 && window.innerHeight >= 600);
+  };
+  window.scSirina();
   window.scBootDone = function(){
     try{ document.documentElement.classList.remove("sc-booting"); }catch(e){}
     var b = document.getElementById("scBoot"); if(!b || b.__d) return; b.__d = 1;
@@ -58,35 +64,34 @@
 <div class="auth" id="prijava" hidden>
   <header class="auth-top"><div class="topbar-in">
     <div class="wordmark">Smart<span>Clean</span></div>
-    <button class="icon-btn" type="button" data-tema aria-label="Svetel / temen način">
+    <button class="icon-btn" type="button" data-tema aria-label="Preklop teme">
       <svg class="i-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M5 5l1.4 1.4M17.6 17.6L19 19M19 5l-1.4 1.4M6.4 17.6L5 19"/></svg>
       <svg class="i-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>
     </button>
   </div></header>
   <div class="auth-main">
-    <div class="auth-hero"><h2 class="auth-claim">Peremo, vi pa <em>blestite.</em></h2></div>
+    <div class="auth-hero"><canvas class="auth-svila" aria-hidden="true"></canvas><h2 class="auth-claim">Peremo, vi&nbsp;pa <em>blestite.</em></h2></div>
     <div class="auth-slot">
       <div class="profile-picker" id="profili" hidden>
-        <p class="pp-h">Izberi profil</p>
+        <h1>Izberite profil</h1>
         <div class="pp-grid" id="ppGrid"></div>
         <div class="msg bad" id="ppMsg" role="status" aria-live="polite"></div>
       </div>
       <div class="auth-box" id="prijavaObr" hidden>
-        <p class="eyebrow">Prijava</p>
         <h1>Dobrodošli nazaj</h1>
         <form id="acctForm" autocomplete="on" novalidate>
-          <div class="field"><label for="acctEmail">E-poštni naslov</label>
+          <div class="field"><label for="acctEmail">E-naslov</label>
             <input type="email" id="acctEmail" inputmode="email" autocapitalize="none" autocorrect="off" autocomplete="username" enterkeyhint="next" /></div>
           <div class="field"><label for="acctPass">Geslo</label>
             <input type="password" id="acctPass" autocomplete="current-password" autocapitalize="none" autocorrect="off" spellcheck="false" /></div>
-          <button type="submit" class="btn lg" id="acctBtn">Prijavi se</button>
+          <button type="submit" class="btn" id="acctBtn">Prijavi se</button>
           <div class="msg bad" id="acctErr" role="alert"></div>
         </form>
-        <p style="text-align:center;margin-top:10px"><button type="button" class="link-btn" id="acctBack" hidden>Nazaj na profile</button></p>
+        <p class="pod"><button type="button" class="link-btn" id="acctBack" hidden>Nazaj na profile</button></p>
       </div>
+      <a class="auth-foot" href="https://eflitte.si" target="_blank" rel="noopener" aria-label="Izdelava eflitte">Izdelava <svg class="ef-logo" viewBox="0 0 437.86 136.56" aria-hidden="true"><path fill-rule="evenodd" fill="currentColor" d="M122.79 31.88C120.72 32.18 117.61 31.38 115.87 32.51L108.79 51.79C109.91 52.88 111.83 52.52 113.29 52.48L114.88 52.51C115.27 54.00 114.04 55.58 113.51 57.01L108.48 70.51L91.97 115.01L84.79 134.62C87.12 135.82 91.19 135.03 93.79 135.03L116.79 134.90L147.79 52.86C150.27 51.96 153.62 52.48 156.29 52.50L160.21 52.01L162.48 46.51L165.52 38.51L167.52 32.51C166.70 31.75 165.35 32.06 164.29 32.07C161.83 32.07 157.97 32.82 155.82 31.51C157.62 27.47 157.88 22.76 162.79 21.20L172.79 20.64L180.22 0.51C179.36 -0.33 177.44 0.00 176.29 0.00L165.79 0.00C151.99 -0.01 137.23 4.27 129.55 16.51L125.52 25.01L122.79 31.88Z M184.89 0.51L167.97 46.01L147.04 102.01L139.13 123.01L135.06 134.51C135.79 135.28 136.81 135.03 137.79 135.03L143.29 135.03L166.79 135.00C168.47 133.35 168.68 130.64 169.45 128.51L171.65 123.01L181.46 96.51L217.24 0.51C215.76 -0.77 211.68 0.00 209.79 0.00L191.79 0.00C189.86 0.01 186.52 -0.66 184.89 0.51Z M227.79 0.07L225.86 4.01L221.29 16.16C220.99 17.32 219.28 20.14 219.79 21.04C221.13 22.42 225.35 21.04 227.29 21.00L252.79 18.34L255.46 11.51C256.84 7.92 258.76 4.32 259.48 0.51L256.79 0.00L251.29 0.00L227.79 0.07Z M273.27 5.01L264.79 25.88L255.96 26.51L250.10 41.51C249.77 42.55 248.21 45.23 248.79 46.05C250.44 47.00 252.92 46.53 254.79 46.52L256.81 46.51C257.38 48.40 255.36 52.18 254.51 54.01L248.54 70.01L224.51 134.51L226.79 135.03L232.29 135.03L256.79 134.83L289.79 46.96C291.93 46.04 294.96 46.50 297.29 46.51C298.77 46.52 300.04 46.75 300.79 45.23L302.79 46.54L309.82 46.51C310.50 48.10 309.04 50.45 308.44 52.01L303.56 65.01L285.04 115.01L277.79 134.64L287.29 135.03L309.79 134.91L343.08 47.01C344.73 45.82 348.32 46.52 350.29 46.52L352.79 46.51C354.71 45.13 354.65 42.55 355.59 40.51L358.56 32.51C359.38 30.57 360.51 28.73 360.52 26.51C359.16 25.43 355.50 26.12 353.79 26.12L351.16 25.51L358.29 5.33C357.45 3.78 352.89 4.52 351.29 4.54L333.29 4.53C331.53 4.53 327.72 3.84 326.36 5.01L320.41 20.01L317.79 25.95L311.79 26.12L309.20 26.51C308.00 28.12 307.69 29.70 307.06 31.51L303.41 40.51C302.81 41.72 302.74 44.99 301.29 45.43C300.83 43.80 302.26 40.70 303.29 39.88L303.79 37.19L304.70 34.51C305.74 32.16 307.57 29.29 307.33 26.51L304.79 26.12C302.80 26.12 299.59 26.73 297.92 25.51L303.53 10.01C303.92 8.68 305.63 6.29 305.03 5.01L302.79 4.53L297.29 4.53L273.79 4.62L273.27 5.01Z M87.79 93.61L85.79 93.19L80.29 93.19L62.79 93.19C60.64 93.19 57.62 92.61 55.79 93.87L53.05 101.01C51.30 104.62 49.52 109.70 45.79 111.84C44.14 112.78 42.63 113.04 40.79 113.38L37.29 113.30C35.75 113.02 34.94 112.69 33.79 111.65C32.49 110.11 33.40 107.20 33.82 105.51C35.08 100.41 36.85 95.22 39.09 90.51L40.79 86.27L90.79 86.10L92.67 82.01L97.55 68.51C100.26 61.38 103.37 54.36 103.52 46.51C103.58 43.56 103.39 40.22 102.10 37.51C100.67 34.53 98.72 32.31 96.29 30.09L88.79 26.21L80.79 24.83C75.51 24.14 70.07 23.34 64.79 24.69L60.79 24.97C57.39 25.39 53.91 26.52 50.79 27.72L44.29 30.19C37.82 33.83 30.93 38.33 26.51 44.51C18.05 56.35 14.13 70.10 9.14 83.51C6.20 91.39 2.57 99.15 1.00 107.51C0.36 110.89 -0.07 114.03 0.16 117.51L0.41 121.01C1.33 123.59 2.31 126.60 4.29 128.60C10.17 134.56 19.15 136.39 27.29 136.53C39.65 136.73 52.63 135.38 63.29 128.71C68.04 125.73 71.58 121.93 75.51 118.01C80.26 113.29 82.96 106.50 85.59 100.51C86.38 98.72 88.59 95.54 87.79 93.61Z M422.00 93.51L390.52 93.51C388.59 95.64 388.21 98.93 387.10 101.51C384.72 107.06 381.65 112.27 375.29 113.32C372.40 113.80 369.46 113.50 367.64 111.01C366.77 109.10 367.76 107.36 368.11 105.51C368.99 100.92 371.30 96.99 372.40 92.51L374.79 86.51L425.29 85.88L432.56 66.51C434.98 60.61 437.19 54.46 437.72 48.01C437.94 45.44 438.07 41.96 437.09 39.51L434.02 33.51C432.70 31.48 430.32 29.94 428.29 28.72L422.79 26.16L411.79 24.10C407.47 23.76 402.99 23.87 398.79 24.74L388.79 26.26C383.99 27.97 379.26 29.71 374.79 32.18C367.80 36.04 361.43 42.73 357.30 49.51C351.22 59.49 348.41 70.78 344.13 81.51C340.70 90.15 336.97 98.86 335.12 108.01C334.37 111.70 333.38 116.70 334.45 120.51C335.23 123.29 336.56 126.28 338.41 128.51C343.71 134.91 354.02 136.33 361.79 136.52C376.34 136.87 389.83 134.20 401.79 125.76C406.00 122.79 409.33 118.59 412.33 114.51C415.73 109.90 418.72 104.50 420.47 99.01C421.05 97.19 422.60 95.51 422.00 93.51Z M215.79 32.58C213.51 34.85 213.17 38.62 212.00 41.51L203.02 65.51L177.14 134.51L179.29 135.03L184.79 135.03L209.29 134.75L219.54 107.51L237.52 59.51L243.51 43.51C245.76 38.02 248.46 32.37 249.68 26.51C248.28 25.67 247.16 26.52 245.79 26.85L241.29 27.78L215.79 32.58Z M48.79 64.69C49.93 65.48 51.45 65.18 52.79 65.17L62.29 65.17L66.29 64.92L67.76 61.51C69.21 58.35 72.10 51.81 69.78 48.51C68.66 47.50 67.73 47.15 66.29 46.81C60.79 45.50 56.12 49.25 53.30 53.51L51.09 58.51L48.79 64.69Z M383.29 64.89L387.79 65.17L400.79 64.83L402.33 60.51C403.27 57.25 406.76 51.34 403.79 48.22L400.79 46.86C393.52 45.14 388.98 50.90 386.15 56.51L383.79 62.20L383.29 64.89Z"/></svg></a>
     </div>
   </div>
-  <a class="auth-foot" href="https://eflitte.si" target="_blank" rel="noopener" aria-label="Izdelava eflitte">Izdelava <svg class="ef-logo" viewBox="0 0 437.86 136.56" aria-hidden="true"><path fill-rule="evenodd" fill="currentColor" d="M122.79 31.88C120.72 32.18 117.61 31.38 115.87 32.51L108.79 51.79C109.91 52.88 111.83 52.52 113.29 52.48L114.88 52.51C115.27 54.00 114.04 55.58 113.51 57.01L108.48 70.51L91.97 115.01L84.79 134.62C87.12 135.82 91.19 135.03 93.79 135.03L116.79 134.90L147.79 52.86C150.27 51.96 153.62 52.48 156.29 52.50L160.21 52.01L162.48 46.51L165.52 38.51L167.52 32.51C166.70 31.75 165.35 32.06 164.29 32.07C161.83 32.07 157.97 32.82 155.82 31.51C157.62 27.47 157.88 22.76 162.79 21.20L172.79 20.64L180.22 0.51C179.36 -0.33 177.44 0.00 176.29 0.00L165.79 0.00C151.99 -0.01 137.23 4.27 129.55 16.51L125.52 25.01L122.79 31.88Z M184.89 0.51L167.97 46.01L147.04 102.01L139.13 123.01L135.06 134.51C135.79 135.28 136.81 135.03 137.79 135.03L143.29 135.03L166.79 135.00C168.47 133.35 168.68 130.64 169.45 128.51L171.65 123.01L181.46 96.51L217.24 0.51C215.76 -0.77 211.68 0.00 209.79 0.00L191.79 0.00C189.86 0.01 186.52 -0.66 184.89 0.51Z M227.79 0.07L225.86 4.01L221.29 16.16C220.99 17.32 219.28 20.14 219.79 21.04C221.13 22.42 225.35 21.04 227.29 21.00L252.79 18.34L255.46 11.51C256.84 7.92 258.76 4.32 259.48 0.51L256.79 0.00L251.29 0.00L227.79 0.07Z M273.27 5.01L264.79 25.88L255.96 26.51L250.10 41.51C249.77 42.55 248.21 45.23 248.79 46.05C250.44 47.00 252.92 46.53 254.79 46.52L256.81 46.51C257.38 48.40 255.36 52.18 254.51 54.01L248.54 70.01L224.51 134.51L226.79 135.03L232.29 135.03L256.79 134.83L289.79 46.96C291.93 46.04 294.96 46.50 297.29 46.51C298.77 46.52 300.04 46.75 300.79 45.23L302.79 46.54L309.82 46.51C310.50 48.10 309.04 50.45 308.44 52.01L303.56 65.01L285.04 115.01L277.79 134.64L287.29 135.03L309.79 134.91L343.08 47.01C344.73 45.82 348.32 46.52 350.29 46.52L352.79 46.51C354.71 45.13 354.65 42.55 355.59 40.51L358.56 32.51C359.38 30.57 360.51 28.73 360.52 26.51C359.16 25.43 355.50 26.12 353.79 26.12L351.16 25.51L358.29 5.33C357.45 3.78 352.89 4.52 351.29 4.54L333.29 4.53C331.53 4.53 327.72 3.84 326.36 5.01L320.41 20.01L317.79 25.95L311.79 26.12L309.20 26.51C308.00 28.12 307.69 29.70 307.06 31.51L303.41 40.51C302.81 41.72 302.74 44.99 301.29 45.43C300.83 43.80 302.26 40.70 303.29 39.88L303.79 37.19L304.70 34.51C305.74 32.16 307.57 29.29 307.33 26.51L304.79 26.12C302.80 26.12 299.59 26.73 297.92 25.51L303.53 10.01C303.92 8.68 305.63 6.29 305.03 5.01L302.79 4.53L297.29 4.53L273.79 4.62L273.27 5.01Z M87.79 93.61L85.79 93.19L80.29 93.19L62.79 93.19C60.64 93.19 57.62 92.61 55.79 93.87L53.05 101.01C51.30 104.62 49.52 109.70 45.79 111.84C44.14 112.78 42.63 113.04 40.79 113.38L37.29 113.30C35.75 113.02 34.94 112.69 33.79 111.65C32.49 110.11 33.40 107.20 33.82 105.51C35.08 100.41 36.85 95.22 39.09 90.51L40.79 86.27L90.79 86.10L92.67 82.01L97.55 68.51C100.26 61.38 103.37 54.36 103.52 46.51C103.58 43.56 103.39 40.22 102.10 37.51C100.67 34.53 98.72 32.31 96.29 30.09L88.79 26.21L80.79 24.83C75.51 24.14 70.07 23.34 64.79 24.69L60.79 24.97C57.39 25.39 53.91 26.52 50.79 27.72L44.29 30.19C37.82 33.83 30.93 38.33 26.51 44.51C18.05 56.35 14.13 70.10 9.14 83.51C6.20 91.39 2.57 99.15 1.00 107.51C0.36 110.89 -0.07 114.03 0.16 117.51L0.41 121.01C1.33 123.59 2.31 126.60 4.29 128.60C10.17 134.56 19.15 136.39 27.29 136.53C39.65 136.73 52.63 135.38 63.29 128.71C68.04 125.73 71.58 121.93 75.51 118.01C80.26 113.29 82.96 106.50 85.59 100.51C86.38 98.72 88.59 95.54 87.79 93.61Z M422.00 93.51L390.52 93.51C388.59 95.64 388.21 98.93 387.10 101.51C384.72 107.06 381.65 112.27 375.29 113.32C372.40 113.80 369.46 113.50 367.64 111.01C366.77 109.10 367.76 107.36 368.11 105.51C368.99 100.92 371.30 96.99 372.40 92.51L374.79 86.51L425.29 85.88L432.56 66.51C434.98 60.61 437.19 54.46 437.72 48.01C437.94 45.44 438.07 41.96 437.09 39.51L434.02 33.51C432.70 31.48 430.32 29.94 428.29 28.72L422.79 26.16L411.79 24.10C407.47 23.76 402.99 23.87 398.79 24.74L388.79 26.26C383.99 27.97 379.26 29.71 374.79 32.18C367.80 36.04 361.43 42.73 357.30 49.51C351.22 59.49 348.41 70.78 344.13 81.51C340.70 90.15 336.97 98.86 335.12 108.01C334.37 111.70 333.38 116.70 334.45 120.51C335.23 123.29 336.56 126.28 338.41 128.51C343.71 134.91 354.02 136.33 361.79 136.52C376.34 136.87 389.83 134.20 401.79 125.76C406.00 122.79 409.33 118.59 412.33 114.51C415.73 109.90 418.72 104.50 420.47 99.01C421.05 97.19 422.60 95.51 422.00 93.51Z M215.79 32.58C213.51 34.85 213.17 38.62 212.00 41.51L203.02 65.51L177.14 134.51L179.29 135.03L184.79 135.03L209.29 134.75L219.54 107.51L237.52 59.51L243.51 43.51C245.76 38.02 248.46 32.37 249.68 26.51C248.28 25.67 247.16 26.52 245.79 26.85L241.29 27.78L215.79 32.58Z M48.79 64.69C49.93 65.48 51.45 65.18 52.79 65.17L62.29 65.17L66.29 64.92L67.76 61.51C69.21 58.35 72.10 51.81 69.78 48.51C68.66 47.50 67.73 47.15 66.29 46.81C60.79 45.50 56.12 49.25 53.30 53.51L51.09 58.51L48.79 64.69Z M383.29 64.89L387.79 65.17L400.79 64.83L402.33 60.51C403.27 57.25 406.76 51.34 403.79 48.22L400.79 46.86C393.52 45.14 388.98 50.90 386.15 56.51L383.79 62.20L383.29 64.89Z"/></svg></a>
 </div>
 
 <!-- ══════════ APLIKACIJA ══════════ -->
@@ -94,106 +99,113 @@
   <header class="topbar"><div class="topbar-in">
     <div class="wordmark">Smart<span>Clean</span></div>
     <div class="tools">
-      <span class="who"><span class="who-name" id="tbIme"></span><span class="who-role">spremni listi</span></span>
-      <div class="notif-wrap"><button class="icon-btn" id="syncChip" type="button" aria-label="Prenos v portal" hidden>
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9z"/></svg>
-        <span class="notif-dot" id="syncDot"></span></button></div>
-      <button class="icon-btn" type="button" data-tema aria-label="Svetel / temen način">
-        <svg class="i-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M5 5l1.4 1.4M17.6 17.6L19 19M19 5l-1.4 1.4M6.4 17.6L5 19"/></svg>
-        <svg class="i-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>
-      </button>
-      <button class="link-btn" type="button" id="zamenjajBtn">Zamenjaj</button>
+      <button class="sync-btn" type="button" id="syncChip" hidden></button>
+      <span class="who-name" id="tbIme"></span>
+      <button class="icon-btn" type="button" data-tema aria-label="Preklop teme">
+      <svg class="i-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M5 5l1.4 1.4M17.6 17.6L19 19M19 5l-1.4 1.4M6.4 17.6L5 19"/></svg>
+      <svg class="i-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>
+    </button>
       <button class="icon-btn" type="button" id="izklopBtn" aria-label="Izklop aplikacije" hidden>
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.5v8.5"/><path d="M6.6 6.6a8 8 0 1 0 10.8 0"/></svg>
       </button>
+      <button class="link-btn" type="button" id="zamenjajBtn">Zamenjaj</button>
     </div>
   </div></header>
-  <div class="uskl" id="uskl" role="status" hidden><span class="uskl-dot"></span><span class="uskl-t" id="usklT"></span><button class="link-btn" type="button" id="usklBtn">Poskusi zdaj</button></div>
+  <div class="uskl" id="uskl" role="status" hidden><span id="usklT"></span><button class="link-btn" type="button" id="usklBtn">Poskusi znova</button></div>
 
   <main class="stage">
-    <section class="panel panel-vnos">
-      <div class="panel-h">
-        <h2 id="vnosNaslov">Nov spremni list</h2>
-        <button class="pill-btn" type="button" id="pocistiBtn">Počisti</button>
+    <section class="vnos">
+      <div class="vnos-h">
+        <div class="vnos-t">
+          <p class="vnos-st" id="vnosSt" hidden></p>
+          <h1><span id="vnosNaslov">Nov spremni list</span><button class="stranka-btn" type="button" id="strankaBtn" hidden><span id="strankaIme"></span><span class="chev" aria-hidden="true">›</span></button></h1>
+        </div>
+        <button class="pill-btn" type="button" id="pocistiBtn" hidden>Prekliči</button>
       </div>
-      <button class="stranka-btn prazen" type="button" id="strankaBtn"><span class="sb-ime" id="strankaIme">Izberi stranko</span><span class="chev" aria-hidden="true">›</span></button>
-      <div class="vnos-telo" id="vnosTelo"></div>
+      <!-- brez stranke: tablica ima iskanje in vse stranke, telefon gumb (okno) in zadnje stranke -->
+      <div class="izbira" id="izbira">
+        <label class="isk"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/></svg><input type="search" id="vnIsci" placeholder="Išči stranko" aria-label="Išči stranko" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" enterkeyhint="search" /></label>
+        <button class="polje-btn" type="button" id="izberiBtn">Izberi stranko<span class="chev" aria-hidden="true">›</span></button>
+        <div class="st-grid drsi" id="vnStranke"></div>
+      </div>
+      <div class="vnos-telo drsi" id="vnosTelo" hidden></div>
     </section>
 
     <div class="stolpec">
-      <section class="panel panel-povzetek">
-        <div class="povzetek" id="povzetek"></div>
-      </section>
-      <section class="panel panel-hist">
+      <section class="povzetek" id="povzetek" hidden></section>
+      <section class="hist">
         <div class="hist-h">
-          <h2 id="seznamNaslov">Zadnji spremni listi</h2>
-          <div class="isci">
-            <span class="isci-lbl">Išči</span>
+          <h2>Spremni listi</h2>
+          <div class="isci" role="group" aria-label="Išči spremni list">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/></svg>
             <button class="pill-btn" type="button" id="isciSt">Številka</button>
-            <span class="isci-datum"><button class="pill-btn" type="button" id="isciDat" tabindex="-1" aria-hidden="true">Datum</button><input type="date" id="isciDatum" aria-label="Išči po datumu" /></span>
+            <span class="isci-datum"><button class="pill-btn" type="button" id="isciDat" tabindex="-1">Datum</button><input type="date" id="isciDatum" aria-label="Datum" /></span>
             <button class="pill-btn" type="button" id="isciStr">Stranka</button>
           </div>
         </div>
-        <div class="isci-chip" id="isciChip" hidden><span id="isciChipT"></span><button class="pill-btn" type="button" id="isciPocisti">Počisti</button></div>
-        <div class="listi-ovoj"><div id="seznam"></div><p class="noga" id="noga"></p></div>
+        <div class="drsi" id="listiOvoj"><div id="seznam"></div><p class="noga" id="noga"></p></div>
       </section>
     </div>
   </main>
-  <!-- telefon/ozek zaslon: vsota in »Zaključi« vedno pri roki, ko je povzetek izven zaslona -->
-  <div class="vnos-dno" id="vnosDno" hidden><span class="vd-kos" id="vdKos"></span><button class="btn" type="button" id="vdBtn">Zaključi</button></div>
+  <!-- telefon: vsota in glavni gumb sta vedno pri roki, ko je povzetek izven zaslona -->
+  <div class="vnos-dno" id="vnosDno" hidden><div class="pv-dno"><p class="pv-sk" id="vdKos"></p><button class="btn" type="button" id="vdBtn">Zaključi</button></div></div>
 </div>
 
 <!-- ══════════ OKNA ══════════ -->
-<div class="okno-back" id="oknoKp"><div class="okno" role="dialog" aria-modal="true" aria-labelledby="kpT">
-  <div class="okno-h"><span class="t" id="kpT">Vnos kosov</span><button class="okno-x" type="button" data-zapri aria-label="Zapri">×</button></div>
+<div class="okno-back" id="oknoKp"><div class="okno ozko" role="dialog" aria-modal="true" aria-labelledby="kpT">
+  <div class="okno-h"><span class="t" id="kpT"></span><button class="okno-x" type="button" data-zapri aria-label="Zapri"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M17 7 7 17M7 7l10 10"/></svg></button></div>
   <div class="okno-b">
-    <div class="kp-glava"><div class="kp-art"><div class="ime" id="kpIme">—</div><div class="zdaj" id="kpZdaj"></div></div><div class="kp-disp prazen" id="kpDisp" aria-live="polite">0</div></div>
+    <div class="kp-disp prazen" id="kpDisp" aria-live="polite">0</div>
     <div class="kp-grid" id="kpGrid"></div>
+    <div class="kp-akc"><button type="button" class="btn ghost" id="kpEnter">Potrdi</button><button type="button" class="btn" id="kpNaprej">Naprej</button></div>
   </div>
 </div></div>
 
 <div class="okno-back" id="oknoStranke"><div class="okno siroko" role="dialog" aria-modal="true" aria-labelledby="stT">
-  <div class="okno-h"><span class="t" id="stT">Izberi stranko</span><button class="okno-x" type="button" data-zapri aria-label="Zapri">×</button></div>
+  <div class="okno-h"><span class="t" id="stT">Izberi stranko</span><button class="okno-x" type="button" data-zapri aria-label="Zapri"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M17 7 7 17M7 7l10 10"/></svg></button></div>
   <div class="okno-b">
-    <div class="field st-isci"><input type="search" class="in" id="stIsci" placeholder="Išči stranko" aria-label="Išči stranko" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" enterkeyhint="search" /></div>
+    <label class="isk"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/></svg><input type="search" id="stIsci" placeholder="Išči stranko" aria-label="Išči stranko" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" enterkeyhint="search" /></label>
     <div class="st-grid" id="stGrid"></div>
   </div>
 </div></div>
 
-<div class="okno-back" id="oknoPregled"><div class="okno sirse" role="dialog" aria-modal="true" aria-labelledby="rvT">
-  <div class="okno-h"><span class="t" id="rvT">Pregled pred shranjevanjem</span><button class="okno-x" type="button" data-zapri aria-label="Zapri">×</button></div>
+<div class="okno-back" id="oknoPregled"><div class="okno" role="dialog" aria-modal="true" aria-labelledby="rvT">
+  <div class="okno-h"><span class="t" id="rvT"></span><button class="okno-x" type="button" data-zapri aria-label="Zapri"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M17 7 7 17M7 7l10 10"/></svg></button></div>
   <div class="okno-b" id="rvTelo"></div>
   <div class="okno-akc" id="rvPotrdiAkc">
-    <button class="btn ghost" type="button" id="rvUredi">Uredi</button>
-    <button class="btn danger" type="button" id="rvZavrzi">Zavrzi</button>
-    <button class="btn" type="button" id="rvPotrdi">Potrdi in shrani</button>
+    <button class="btn nevarno levo" type="button" id="rvZavrzi">Zavrzi</button>
+    <button class="btn ghost" type="button" id="rvUredi">Nazaj</button>
+    <button class="btn prva" type="button" id="rvPotrdi">Ustvari spremni list</button>
   </div>
   <div class="okno-akc" id="rvTiskAkc" hidden>
-    <label class="kopije"><input type="checkbox" id="rvEna" /> Natisni samo en izvod</label>
+    <label class="kopije levo"><input type="checkbox" id="rvEna" /> Natisni samo en izvod</label>
     <button class="btn ghost" type="button" id="rvPreskoci">Brez tiskanja</button>
     <button class="btn" type="button" id="rvTisk"><svg class="ik-tisk" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 8.5V3.5h10v5"/><rect x="3.5" y="8.5" width="17" height="8.5" rx="2"/><path d="M7 14h10v6.5H7z"/><path d="M17 11.5h.01"/></svg>Natisni</button>
   </div>
 </div></div>
 
 <div class="okno-back" id="oknoPredogled"><div class="okno siroko" role="dialog" aria-modal="true" aria-labelledby="pdT">
-  <div class="okno-h"><span class="t" id="pdT">Spremni list</span><button class="okno-x" type="button" data-zapri aria-label="Zapri">×</button></div>
-  <div class="okno-b">
-    <div class="pred-ovoj"><div class="pred-okvir" id="pdOkvir"></div>
-      <button class="pred-zoom" type="button" id="pdZoom" aria-label="Povečaj predogled"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/><path class="zp-plus" d="M11 8v6"/><path d="M8 11h6"/></svg></button></div>
-    <label class="kopije"><input type="checkbox" id="pdEna" /> Natisni samo en izvod</label>
+  <div class="okno-h"><span class="t" id="pdT"></span>
+    <button class="icon-btn pred-zoom" type="button" id="pdZoom" aria-label="Povečaj predogled"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/><path class="zp-plus" d="M11 8v6"/><path d="M8 11h6"/></svg></button><button class="okno-x" type="button" data-zapri aria-label="Zapri"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M17 7 7 17M7 7l10 10"/></svg></button></div>
+  <div class="okno-b"><div class="pred-okvir" id="pdOkvir"></div></div>
+  <div class="okno-akc">
+    <label class="kopije levo"><input type="checkbox" id="pdEna" /> Natisni samo en izvod</label>
+    <button class="btn nevarno" type="button" id="pdIzbrisi">Izbriši</button>
+    <button class="btn ghost" type="button" id="pdUredi">Uredi</button>
+    <button class="btn ghost" type="button" id="pdNova">Nova številka</button>
+    <button class="btn prva" type="button" id="pdTisk"><svg class="ik-tisk" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 8.5V3.5h10v5"/><rect x="3.5" y="8.5" width="17" height="8.5" rx="2"/><path d="M7 14h10v6.5H7z"/><path d="M17 11.5h.01"/></svg>Natisni</button>
   </div>
-  <div class="okno-akc"><button class="btn" type="button" id="pdTisk"><svg class="ik-tisk" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 8.5V3.5h10v5"/><rect x="3.5" y="8.5" width="17" height="8.5" rx="2"/><path d="M7 14h10v6.5H7z"/><path d="M17 11.5h.01"/></svg>Natisni</button></div>
 </div></div>
 
-<div class="okno-back" id="oknoOpombe"><div class="okno sirse" role="dialog" aria-modal="true" aria-labelledby="opT">
-  <div class="okno-h"><span class="t" id="opT">Opombe</span><button class="okno-x" type="button" data-zapri aria-label="Zapri">×</button></div>
+<div class="okno-back" id="oknoOpombe"><div class="okno" role="dialog" aria-modal="true" aria-labelledby="opT">
+  <div class="okno-h"><span class="t" id="opT">Opomba</span><button class="okno-x" type="button" data-zapri aria-label="Zapri"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M17 7 7 17M7 7l10 10"/></svg></button></div>
   <div class="okno-b">
-    <div class="field"><label class="f-lbl" for="opStranka">Opomba na spremnem listu</label>
+    <div class="field"><label for="opStranka">Opomba na spremnem listu</label>
       <textarea id="opStranka" rows="3"></textarea></div>
-    <div class="field" style="margin-bottom:0"><label class="f-lbl" for="opEvidenca">Interna opomba</label>
+    <div class="field" style="margin-bottom:0"><label for="opEvidenca">Interna opomba</label>
       <textarea id="opEvidenca" rows="3"></textarea></div>
   </div>
-  <div class="okno-akc"><button class="btn" type="button" id="opShrani">Shrani opombe</button></div>
+  <div class="okno-akc"><button class="btn prva" type="button" id="opShrani">Shrani</button></div>
 </div></div>
 
 <!-- potrditev: kot potrdiModal v portalu (.sc-modal) -->

@@ -40,12 +40,19 @@ t('vrstni red vnosa ne vpliva', blizu(pz['3'].l100, 7.5) && pz['1'] === undefine
 const brezKm = [V[0], { id: 'x', datum: '2026-06-10', litri: 20, znesek: 30, km: null }, V[1]];
 const pb = gorPoraba(brezKm);
 t('tankanje brez števca nima porabe', pb['x'] === undefined, pb['x']);
-t('sosednja odseka se vseeno izračunata', blizu(pb['2'].l100, 8), pb['2']);
+t('njegovo gorivo gre v naslednji izmerjeni odsek: 60 l / 500 km = 12', blizu(pb['2'].l100, 12), pb['2']);
+t('povzetek šteje vse gorivo odseka', blizu(gorPovzetek(brezKm, pb).l100, 12), gorPovzetek(brezKm, pb).l100);
 
 // Števec nazaj (tipkarska napaka) ne sme dati negativne porabe.
 const nazaj = [V[0], { id: 'y', datum: '2026-06-15', litri: 35, znesek: 52, km: 99000 }];
 const pn = gorPoraba(nazaj);
 t('števec nazaj ne da negativne porabe', Object.keys(pn).every(k => pn[k].l100 > 0), pn);
+// Napačno stanje sredi zaporedja se preskoči, soseda ostaneta merljiva (z vsem gorivom vmes).
+const tipk = [V[0], V[1], { id: 'z', datum: '2026-07-01', litri: 10, znesek: 15, km: 910100 }, V[2], V[3]];
+const pt = gorPoraba(tipk);
+t('tipkarska napaka na števcu nima porabe', pt['z'] === undefined, pt['z']);
+t('odsek čez napako: 55 l / 600 km', blizu(pt['3'].l100, 55 / 6), pt['3']);
+t('zadnji odsek ostane 7,5', blizu(pt['4'].l100, 7.5), pt['4']);
 
 // ── povzetek ───────────────────────────────────────────────────────────────
 let s = gorPovzetek(V, p);

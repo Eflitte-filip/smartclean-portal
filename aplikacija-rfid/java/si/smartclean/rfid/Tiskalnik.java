@@ -25,6 +25,8 @@ import java.io.OutputStream;
 import java.net.Inet4Address;
 import java.net.InetSocketAddress;
 import java.net.Socket;
+import java.net.SocketException;
+import java.net.SocketTimeoutException;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
@@ -32,18 +34,21 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Deque;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Neposreden tisk na omrežni tiskalnik (IPP), brez okna Androida. Dokument pripravi aplikacija (isti PDF kot v portalu).
- * Naslov: ročno nastavljen, zadnji uspešen ali najden v omrežju (mDNS _ipp._tcp).
+ * Naslov: ročno nastavljen, zadnji uspešen ali najden v omrežju (mDNS _ipp._tcp). Če je v omrežju več tiskalnikov, izbere le
+ * tistega, na katerega je že tiskal; tujega ne ugiba (list z imenom stranke bi se natisnil pri sosedih).
  * Tiskalnik vprašamo, kaj sprejme: PDF, sicer sliko strani (PWG raster ali URF), ki jo izriše PdfRenderer.
  * Povezava je navaden vtič, ker IPP v lokalnem omrežju ni šifriran; WebView ostane samo na https.
  * Ob neuspehu aplikacija odpre okno Androida, zato tisk ne obstane.
@@ -65,6 +70,7 @@ final class Tiskalnik {
 
     private static final class Cilj {
         final String gostitelj, pot; final int vrata;
+        String storitev = "";   // ime v omrežju (mDNS); ob novem naslovu ga prepozna po njem
         Cilj(String gostitelj, int vrata, String pot) { this.gostitelj = gostitelj; this.vrata = vrata; this.pot = pot; }
         String uri() { return "ipp://" + gostitelj + ":" + vrata + pot; }
         @Override public String toString() { return gostitelj + ":" + vrata + pot; }
@@ -102,7 +108,7 @@ final class Tiskalnik {
 
     /** Prazno = samodejno v omrežju. */
     void nastavi(String naslov) {
-        nast.edit().putString("rocni", naslov == null ? "" : naslov.trim()).remove("najden").remove("ime").apply();
+        nast.edit().putString("rocni", naslov == null ? "" : naslov.trim()).remove("najden").remove("ime").remove("storitev").apply();
     }
 
     void natisni(byte[] pdf, String ime, Izid izid) {
@@ -110,7 +116,8 @@ final class Tiskalnik {
             String rocni = nast.getString("rocni", "");
             boolean iskano = false;
             Cilj c = preberi(rocni.isEmpty() ? nast.getString("najden", "") : rocni);
-            if (c == null) { c = poisci(); iskano = true; }
+            try { if (c == null) { c = poisci(); iskano = true; } }
+            catch (Napaka n) { izid.konec(false, n.koda, ""); return; }
             if (c == null) { izid.konec(false, "ni-najden", ""); return; }
             String napaka;
             try { izid.konec(true, "", poslji(c, pdf, ime)); return; }
@@ -118,12 +125,12 @@ final class Tiskalnik {
             catch (Exception | OutOfMemoryError e) { Log.w(LOG, "tisk " + c, e); napaka = "povezava"; }
             // shranjeni naslov ne dela več (nov naslov v omrežju): enkrat poišči znova
             if (rocni.isEmpty() && !iskano) {
-                Cilj n = poisci();
-                if (n != null && !n.toString().equals(c.toString())) {
-                    try { izid.konec(true, "", poslji(n, pdf, ime)); return; }
-                    catch (Napaka m) { napaka = m.koda; }
-                    catch (Exception | OutOfMemoryError e) { Log.w(LOG, "tisk " + n, e); }
+                try {
+                    Cilj n = poisci();
+                    if (n != null && !n.toString().equals(c.toString())) { izid.konec(true, "", poslji(n, pdf, ime)); return; }
                 }
+                catch (Napaka m) { napaka = m.koda; }
+                catch (Exception | OutOfMemoryError e) { Log.w(LOG, "tisk znova", e); }
             }
             izid.konec(false, napaka, "");
         });
@@ -165,7 +172,11 @@ final class Tiskalnik {
         if (o == null || o.status >= 0x0100) throw new Napaka(o != null && o.status == 0x040A ? "format" : "ne-sprejema");
         List<String> model = a.besedila("printer-make-and-model");
         String tiskalnik = model.isEmpty() ? c.gostitelj : model.get(0);
-        if (nast.getString("rocni", "").isEmpty()) nast.edit().putString("najden", c.toString()).apply();
+        if (nast.getString("rocni", "").isEmpty()) {
+            SharedPreferences.Editor z = nast.edit().putString("najden", c.toString());
+            if (!c.storitev.isEmpty()) z.putString("storitev", c.storitev);
+            z.apply();
+        }
         nast.edit().putString("ime", tiskalnik).apply();
         return tiskalnik;
     }
@@ -225,10 +236,20 @@ final class Tiskalnik {
     }
     private static int u16(byte[] b, int i) { return (b[i] & 255) << 8 | (b[i + 1] & 255); }
 
+    // Vtič ima mejo le za branje: ko tiskalnik sredi dokumenta neha sprejemati (brez papirja, izgubljen Wi-Fi), bi pisanje
+    // čakalo brez konca in z njim vse naslednje naloge. Po roku straža povezavo zapre; pisanje se konča z napako.
+    static int pisanjeMs = 60000, bajtovNaMs = 50;   // dokument še po velikosti: najmanj 50 kB na sekundo
+    private static final ScheduledExecutorService STRAZA = Executors.newSingleThreadScheduledExecutor(r -> { Thread t = new Thread(r, "tisk-straza"); t.setDaemon(true); return t; });
+    private static ScheduledFuture<?> zapriPo(Socket s, long ms) {
+        return STRAZA.schedule(() -> { try { s.close(); } catch (IOException e) { Log.w(LOG, "straža", e); } }, ms, TimeUnit.MILLISECONDS);
+    }
+
     private static byte[] http(Cilj c, byte[] zahteva, byte[] dokument) throws IOException {
+        ScheduledFuture<?> straza = null;
         try (Socket s = new Socket()) {
             s.setSoTimeout(BRANJE_MS);
             s.connect(new InetSocketAddress(c.gostitelj, c.vrata), PRIKLOP_MS);
+            straza = zapriPo(s, pisanjeMs + (dokument == null ? 0 : dokument.length / bajtovNaMs));
             OutputStream o = new BufferedOutputStream(s.getOutputStream(), 64 * 1024);
             long dolzina = zahteva.length + (dokument == null ? 0L : dokument.length);
             o.write(("POST " + c.pot + " HTTP/1.1\r\nHost: " + c.gostitelj + ":" + c.vrata + "\r\nContent-Type: application/ipp\r\n"
@@ -236,8 +257,13 @@ final class Tiskalnik {
             o.write(zahteva);
             if (dokument != null) o.write(dokument);
             o.flush();
-            return odgovor(new BufferedInputStream(s.getInputStream()));
-        }
+            straza.cancel(false); straza = zapriPo(s, 3L * BRANJE_MS);   // še odgovor: meja BRANJE_MS velja le za posamezno branje
+            InputStream i = new BufferedInputStream(s.getInputStream());
+            if (dokument == null) return odgovor(i);
+            // dokument je v celoti pri tiskalniku, odgovora pa ni: list se najbrž tiska, zato ga ne pošlje nihče še enkrat
+            try { return odgovor(i); }
+            catch (SocketException | SocketTimeoutException | EOFException e) { Log.w(LOG, "tisk brez odgovora", e); throw new Napaka("neznano"); }
+        } finally { if (straza != null) straza.cancel(false); }
     }
 
     private static byte[] odgovor(InputStream i) throws IOException {
@@ -288,11 +314,12 @@ final class Tiskalnik {
     }
 
     // ── iskanje v omrežju ──
-    private Cilj poisci() {
+    private Cilj poisci() throws Napaka {
+        final String znani = nast.getString("storitev", "");
         NsdManager nsd = (NsdManager) ctx.getSystemService(Context.NSD_SERVICE);
         if (nsd == null) return null;
         CountDownLatch najden = new CountDownLatch(1);
-        AtomicReference<Cilj> cilj = new AtomicReference<>();
+        Map<String, Cilj> najdeni = new LinkedHashMap<>();   // po napravi: en tiskalnik ima lahko več storitev
         Deque<NsdServiceInfo> vrsta = new ArrayDeque<>();
         boolean[] razresujem = {false};
         // Android razreši eno storitev naenkrat
@@ -313,9 +340,12 @@ final class Tiskalnik {
                     if (i.getHost() instanceof Inet4Address) {
                         byte[] rp = i.getAttributes().get("rp");
                         String pot = rp == null || rp.length == 0 ? "/ipp/print" : "/" + new String(rp, StandardCharsets.UTF_8);
-                        cilj.compareAndSet(null, new Cilj(i.getHost().getHostAddress(), i.getPort() > 0 ? i.getPort() : IPP_VRATA, pot));
-                        najden.countDown();
-                    } else naslednja[0].run();
+                        Cilj c = new Cilj(i.getHost().getHostAddress(), i.getPort() > 0 ? i.getPort() : IPP_VRATA, pot);
+                        c.storitev = i.getServiceName() == null ? "" : i.getServiceName();
+                        synchronized (najdeni) { if (!najdeni.containsKey(c.gostitelj) || c.storitev.equals(znani)) najdeni.put(c.gostitelj, c); }
+                        if (!znani.isEmpty() && c.storitev.equals(znani)) { najden.countDown(); return; }
+                    }
+                    naslednja[0].run();
                 }
             });
         };
@@ -338,7 +368,11 @@ final class Tiskalnik {
         } finally {
             try { nsd.stopServiceDiscovery(poslusalec); } catch (Exception ignored) { }
         }
-        return cilj.get();
+        synchronized (najdeni) {
+            for (Cilj c : najdeni.values()) if (!znani.isEmpty() && c.storitev.equals(znani)) return c;
+            if (najdeni.size() > 1) throw new Napaka("vec");
+            return najdeni.isEmpty() ? null : najdeni.values().iterator().next();
+        }
     }
 
     // ── slika strani za tiskalnik, ki PDF ne sprejme ──

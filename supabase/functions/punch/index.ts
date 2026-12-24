@@ -17,7 +17,8 @@
 //   2) preveri HMAC (ob neujemanju → { ok:false, error:"bad_hmac" }),
 //   3) idempotenca: (terminal_id, nonce) že obstaja → { ok:false, error:"duplicate" },
 //   4) poišče zaposlenega po employees.card_token → sicer { ok:false, error:"unknown_card" },
-//   5) določi type (in/out) iz zadnjega dogodka zaposlenega,
+//   5) določi type (in/out) iz zadnjega dogodka zaposlenega
+//      (odhod le v istem dnevu do 16 h ali naslednji dan do 12 h po prihodu; sicer nov prihod),
 //   6) zapiše att_events s STREŽNIŠKIM časom (ts = now()),
 //   7) vse prek service_role (obide RLS).
 //
@@ -140,9 +141,19 @@ Deno.serve(async (req) => {
     .eq("card_token", card_token)
     .maybeSingle();
   if (emp.error) return json({ ok: false, error: "db_error" }, 500);
-  if (!emp.data || !emp.data.active || emp.data.org_id !== t.data.org_id) {
+  // Žig, ki je čakal brez povezave in ga zdaj ni komu pripisati, ne sme tiho izginiti: skrbniki dobijo obvestilo v portalu
+  const zavrni = async (ime: string | null) => {
+    if (tsIso) try {
+      const { data: komu } = await sb.from("profiles").select("id").eq("super_admin", true).eq("active", true);
+      const kdaj = new Date(tsIso), lj = { timeZone: "Europe/Ljubljana" } as const;
+      const sporocilo = (ime ? ime + " (neaktiven)" : "Kartica ni vpisana") + " · " +
+        kdaj.toLocaleDateString("sl-SI", { ...lj, day: "numeric", month: "numeric" }) + " ob " +
+        kdaj.toLocaleTimeString("sl-SI", { ...lj, hour: "2-digit", minute: "2-digit" });
+      if (komu?.length) await sb.from("obvestila").insert(komu.map((p: { id: string }) => ({ naslov: "Kartica zavrnjena", sporocilo, prejemnik: p.id, tip: "toast" })));
+    } catch (e) { console.error("obvestilo", e); }
     return json({ ok: false, error: "unknown_card" }, 200);
-  }
+  };
+  if (!emp.data || emp.data.org_id !== t.data.org_id) return await zavrni(null);
 
   // 5) določi type (in/out) iz zadnjega dogodka zaposlenega
   const zadnji = await sb
@@ -151,15 +162,27 @@ Deno.serve(async (req) => {
     .eq("employee_id", emp.data.id)
     .lte("ts", tsIso || new Date().toISOString())
     .order("ts", { ascending: false })
+    .order("type", { ascending: true })   // odhod in prihod ob istem času (ročno vpisani izmeni 6–14 in 14–22): velja prihod
     .limit(1)
     .maybeSingle();
+  if (zadnji.error) return json({ ok: false, error: "db_error" }, 500);   // brez zadnjega vpisa bi odhod postal prihod; žig ostane v vrsti
+
+  // Odhod je le, če zadnji prihod še velja za isto izmeno: isti dan do 16 h, čez polnoč do 12 h. Sicer je nov prihod:
+  // kdor zjutraj ali zvečer pozabi prisloniti, bi imel sicer od tega dne naprej zamenjane prihode in odhode.
+  // Isto pravilo ima portal (izmenaMogoca).
+  const casTapa = tsIso ? new Date(tsIso).getTime() : Date.now();
+  const danLj = (t: number) => new Intl.DateTimeFormat("sv-SE", { timeZone: "Europe/Ljubljana" }).format(t);
+  const prihod = zadnji.data?.type === "in" ? new Date(zadnji.data.ts).getTime() : null;
+  const naDelu = prihod !== null &&
+    casTapa - prihod <= (danLj(prihod) === danLj(casTapa) ? 16 : 12) * 3600 * 1000;
+  // izklopljena oseba sme le še zaključiti začeto izmeno (tudi z žigom, ki je čakal brez povezave)
+  if (!emp.data.active && !naDelu) return await zavrni(emp.data.ime);
 
   // 5a) varovalka: če je ista oseba tapnila pred manj kot 60 s, NE beleži
   //     (prepreči nehoteno prihod+odhod ob dvojnem prislonu iste kartice)
   const COOLDOWN_SEK = 60;
   if (zadnji.data && zadnji.data.ts) {
-    const cas = tsIso ? new Date(tsIso).getTime() : Date.now();
-    const razmik = (cas - new Date(zadnji.data.ts).getTime()) / 1000;
+    const razmik = (casTapa - new Date(zadnji.data.ts).getTime()) / 1000;
     if (razmik < COOLDOWN_SEK) {
       return json({
         ok: false,
@@ -170,7 +193,7 @@ Deno.serve(async (req) => {
     }
   }
 
-  const type = zadnji.data && zadnji.data.type === "in" ? "out" : "in";
+  const type = naDelu ? "out" : "in";
 
   // 6) zapiši dogodek s STREŽNIŠKIM časom (ts privzeto now())
   const ins = await sb

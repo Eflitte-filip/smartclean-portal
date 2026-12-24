@@ -23,9 +23,26 @@
   var POV = { stanje: 'ok', cakaj: 2000, ura: null, tik: null, do: 0, el: null, merim: false, pocasiUra: null, vidno: 0 };
   var _izvFetch = window.fetch.bind(window);
   function povFetch(vir, opt) {
-    var visi = setTimeout(povMeri, 6000);
-    return _izvFetch(vir, opt).then(function (r) { clearTimeout(visi); if (POV.stanje === 'ni' || POV.stanje === 'povezujem') povNazaj(); return r; },
-      function (e) { clearTimeout(visi); if (!(e && e.name === 'AbortError')) povNapaka(); throw e; });
+    return povZeton(vir, opt).then(function (o) {
+      if (!o) { povNapaka(); throw new TypeError('Failed to fetch'); }
+      var visi = setTimeout(povMeri, 6000);
+      return _izvFetch(vir, o).then(function (r) { clearTimeout(visi); if (POV.stanje === 'ni' || POV.stanje === 'povezujem') povNazaj(); return r; },
+        function (e) { clearTimeout(visi); if (!(e && e.name === 'AbortError')) povNapaka(); throw e; });
+    });
+  }
+  // Žeton velja uro. Če se brez povezave ni mogel osvežiti, bi supabase zahtevo poslal z javnim ključem in baza bi odgovorila
+  // »ni dovoljenja« — oseba bi bila sredi dela vržena ven. Zato: poskusi osvežiti zdaj; brez žetona je to izpad (null), ne zavrnitev.
+  async function povZeton(vir, opt) {
+    var u = String((vir && vir.url) || vir || '');
+    if (!cfg.url || u.indexOf(cfg.url) !== 0 || u.indexOf('/auth/v1/') >= 0 || !opt || !opt.headers) return opt || {};
+    var gl = new Headers(opt.headers); if (gl.get('Authorization') !== 'Bearer ' + cfg.key) return opt;
+    if (POV.stanje === 'ni') return null;
+    try { if (sb.auth.lastRefreshFailure) sb.auth.lastRefreshFailure = null; } catch (e) {}   // neuspeh si sicer zapomni za minuto
+    var s = null; try { s = await sb.auth.getSession(); } catch (e) { return null; }
+    if (s && s.error) return null;
+    var z = s && s.data && s.data.session && s.data.session.access_token;
+    if (z) gl.set('Authorization', 'Bearer ' + z);
+    return Object.assign({}, opt, { headers: gl });
   }
   // ena spodletela zahteva še ni izpad (iOS jo ob vrnitvi v aplikacijo rad zavrne, branje se samo ponovi): najprej izmeri
   function povNapaka() { if (navigator.onLine === false) povIzpad(); else povMeri(); }
@@ -130,6 +147,7 @@
   function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
   function stevilo(n) { return Number(n || 0).toLocaleString('sl-SI'); }
   function sklonKosov(n) { var m = n % 100; return stevilo(n) + ' ' + (m === 1 ? 'kos' : m === 2 ? 'kosa' : (m === 3 || m === 4) ? 'kosi' : 'kosov'); }
+  function sklonNeoznacenih(n) { var m = n % 100; return stevilo(n) + ' ' + (m === 1 ? 'neoznačen' : m === 2 ? 'neoznačena' : (m === 3 || m === 4) ? 'neoznačeni' : 'neoznačenih'); }
   function sklonStrank(n) { var m = n % 100; return stevilo(n) + ' ' + (m === 1 ? 'stranka' : m === 2 ? 'stranki' : (m === 3 || m === 4) ? 'stranke' : 'strank'); }
   function sklonListov(n) { var m = n % 100; return stevilo(n) + ' ' + (m === 1 ? 'spremni list' : m === 2 ? 'spremna lista' : (m === 3 || m === 4) ? 'spremni listi' : 'spremnih listov'); }
   function datumCas(ts) { return ts ? new Date(ts).toLocaleDateString('sl-SI', { day: 'numeric', month: 'numeric', year: 'numeric' }) : ''; }
@@ -153,17 +171,21 @@
   }
   function napakaBesedilo(e) {
     var m = String((e && (e.message || e.error_description || e.details)) || e || '').trim(), k = String((e && e.code) || '');
-    if (k === 'TIMEOUT') return 'Ni odgovora. Preverite povezavo in poskusite znova.';
+    if (k === 'TIMEOUT') return 'Strežnik se ne odziva.';
     if (jeOmrezna(m)) return 'Ni povezave z internetom.';
     if (/jwt expired|invalid jwt|refresh token|not authenticated/i.test(m)) return 'Prijava je potekla.';
-    if (k === '42501') return /[čšž]/i.test(m) ? m : 'Za to nimate dovoljenja.';
-    if (/[čšžČŠŽ]/.test(m) && m.length < 160 && !/[a-z]+_[a-z]+|[{}]/.test(m)) return m;
-    return 'Nekaj je šlo narobe. Poskusi znova.';
+    // naše sporočilo iz baze: slovenski stavek s piko, brez tehničnih izrazov
+    if (/^[A-ZČŠŽ][^{}_]{3,158}\.$/.test(m) && !/\b(the|not|could|cannot|invalid|permission|policy|violates|relation|column|function|constraint)\b/i.test(m)) return m.replace(/ nimate /, ' ni ');
+    if (k === '42501') return 'Za to ni dovoljenja.';
+    return 'Ni uspelo. Poskusi znova.';
   }
+  // en stavek je povsod brez pike, dva s piko (kot portal)
+  function brezPike(t) { t = String(t == null ? '' : t); return /[^.]\.$/.test(t) && !/[.!?]\s+[A-ZČŠŽ]/.test(t) ? t.slice(0, -1) : t; }
+  function sporocilo(id, t, mirno) { var m = $(id); m.className = 'msg' + (t ? ' show' + (mirno ? '' : ' bad') : ''); m.textContent = brezPike(t); }
   var _toast = null, _toastUra = null;
   function toast(t, akcija) {
     if (!_toast) { _toast = document.createElement('div'); _toast.className = 'sc-toast'; _toast.setAttribute('role', 'status'); _toast.setAttribute('aria-live', 'polite'); document.body.appendChild(_toast); }
-    _toast.textContent = t;
+    _toast.textContent = brezPike(t);
     _toast._n = (_toast._n || 0) + 1;
     _toast.classList.toggle('z-akcijo', !!akcija);
     if (akcija) {
@@ -271,6 +293,7 @@
 
   // vsaka osvežitev žetona gre v zapis osebe (žeton se ob osvežitvi zamenja; stari ne velja več)
   if (sb) sb.auth.onAuthStateChange(function (ev, s) {
+    if (ev === 'SIGNED_OUT') { if (JAZ) { JAZ = null; LS.pisi('sc-rfid-zadnji', null); risiOsebe('Prijava je potekla.'); } return; }
     if (!s || !s.user || !s.refresh_token) return;
     var o = oseba(s.user.id); if (o && o.refresh !== s.refresh_token) { o.refresh = s.refresh_token; shraniOsebe(); }
     // med delom se seja ne sme zamenjati na drugo osebo (zapoznela osvežitev prejšnje menjave): sicer bi se vse beležilo pod njo
@@ -292,7 +315,7 @@
       return '<div class="pp-tile-wrap"><button type="button" class="pp-tile" data-uid="' + esc(o.uid) + '"><span class="pp-av av-ini rfa-ini">' + esc(zacetnice(o.ime)) + '</span><span class="pp-nm">' + esc(o.ime) + '</span></button>' +
         '<button type="button" class="pp-tile-x" data-odstrani="' + esc(o.uid) + '" aria-label="Odstrani ' + esc(o.ime) + '"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>';
     }).join('') + '<div class="pp-tile-wrap"><button type="button" class="pp-tile pp-add" id="osebaNova"><span class="pp-av">+</span><span class="pp-nm">Nova oseba</span></button></div>';
-    $('osebeMsg').textContent = msg || '';
+    sporocilo('osebeMsg', msg, msg === 'Povezujem …');
     m.querySelectorAll('[data-uid]').forEach(function (b) { b.addEventListener('click', function () { var o = oseba(b.dataset.uid); if (o) izberi(o); }); });
     m.querySelectorAll('[data-odstrani]').forEach(function (b) { b.addEventListener('click', function () { odstraniOsebo(b.dataset.odstrani); }); });
     $('osebaNova').addEventListener('click', function () { VSTOP++; prijavaPokazi(); });
@@ -306,10 +329,20 @@
     try { var s = (await sb.auth.getSession()).data.session; if (s && s.user.id === uid) await sb.auth.signOut({ scope: 'local' }); } catch (e) {}
     if (OSEBE.length) risiOsebe(); else prijavaPokazi();
   }
+  function gesloOko(g) {   // očesce v polju za geslo (kot portal)
+    var w = document.createElement('span'), b = document.createElement('button');
+    var oko = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/></svg>', zaprto = oko.replace('</svg>', '<path d="M4 4l16 16"/></svg>');
+    w.className = 'pw-wrap'; g.parentNode.insertBefore(w, g); w.appendChild(g);
+    b.type = 'button'; b.className = 'pw-eye'; b.tabIndex = -1; b.setAttribute('aria-label', 'Pokaži geslo'); b.innerHTML = oko; w.appendChild(b);
+    b.addEventListener('click', function () {
+      var kazi = g.type === 'password'; g.type = kazi ? 'text' : 'password'; b.innerHTML = kazi ? zaprto : oko; b.setAttribute('aria-label', kazi ? 'Skrij geslo' : 'Pokaži geslo');
+      try { g.focus(); g.setSelectionRange(g.value.length, g.value.length); } catch (e) {}
+    });
+  }
   function prijavaPokazi(msg, email) {
     pokazi('prijava');
     $('email').value = email || ''; $('geslo').value = '';
-    $('prijavaMsg').textContent = msg || '';
+    sporocilo('prijavaMsg', msg);
     $('nazajOsebe').hidden = !OSEBE.length;
     setTimeout(function () { (email ? $('geslo') : $('email')).focus(); }, 60);
   }
@@ -321,48 +354,61 @@
   }
   async function prijava(e) {
     e.preventDefault();
-    var em = $('email').value.trim(), pw = $('geslo').value, btn = $('prijavaBtn'), m = $('prijavaMsg');
-    if (!em || !pw) { m.textContent = 'Vpiši e-poštni naslov in geslo.'; return; }
-    if (!sb) { m.textContent = 'Ni povezave z internetom.'; return; }
+    var em = $('email').value.trim(), pw = $('geslo').value, btn = $('prijavaBtn');
+    if (!em) { sporocilo('prijavaMsg', 'Vpišite e-naslov.'); $('email').focus(); return; }
+    if (!pw) { sporocilo('prijavaMsg', 'Vpišite geslo.'); $('geslo').focus(); return; }
+    if (!sb) { sporocilo('prijavaMsg', 'Ni povezave z internetom.'); return; }
     var g = ++VSTOP;
-    btn.disabled = true; btn.textContent = 'Prijavljam …'; m.textContent = '';
+    btn.disabled = true; btn.textContent = 'Prijavljam …'; sporocilo('prijavaMsg', '');
     try {
       var r = await zRokom(sb.auth.signInWithPassword({ email: em, password: pw }));
       if (r.error) throw r.error;
       var s = r.data.session, p;
       try { p = await podatki(); }
-      catch (er) { if (er && er.code === '42501') { try { await sb.auth.signOut({ scope: 'local' }); } catch (_) {} m.textContent = NI_DOSTOPA; return; } throw er; }
+      catch (er) { if (er && er.code === '42501') { try { await sb.auth.signOut({ scope: 'local' }); } catch (_) {} sporocilo('prijavaMsg', NI_DOSTOPA); return; } throw er; }
       var o = { uid: s.user.id, email: s.user.email || em, ime: p.ime || em, refresh: s.refresh_token, pin: (await pinHash(s.user.id)) || '', napake: 0 };
       OSEBE = OSEBE.filter(function (x) { return x.uid !== o.uid; }); OSEBE.push(o); shraniOsebe();
       $('geslo').value = '';
       if (g === VSTOP) vstopi(o, p);
     } catch (er) {
-      m.textContent = /invalid login|invalid_grant|credentials/i.test((er && er.message) || '') ? 'Napačen e-poštni naslov ali geslo.' : napakaBesedilo(er);
+      sporocilo('prijavaMsg', /invalid login|invalid_grant|credentials/i.test((er && er.message) || '') ? 'Napačen e-naslov ali geslo.' : napakaBesedilo(er));
     } finally { btn.disabled = false; btn.textContent = 'Prijavi se'; }
+  }
+  // seja osebe (po menjavi jo je treba osvežiti)
+  async function sejaOsebe(o) {
+    for (var i = 0; ; i++) {
+      var s = (await sb.auth.getSession()).data.session;
+      if (s && s.user.id === o.uid) return;
+      var r = await zRokom(sb.auth.refreshSession({ refresh_token: o.refresh }));
+      if (r.error || !r.data || !r.data.session) throw (r.error || new Error('seja'));
+      if (r.data.session.user.id === o.uid) return;
+      // supabase-js vrne osvežitev, ki še teče — lahko od prejšnje osebe (rok je potekel, klic pa ne): ne vstopi kot ona
+      if (i) throw { message: 'Ni povezave z internetom.', code: 'TIMEOUT' };
+    }
+  }
+  // PIN, ki je bil medtem spremenjen v portalu; brez povezave velja zadnji znani
+  async function sveziPin(o) {
+    await sejaOsebe(o);
+    var h = await pinHash(o.uid), s = (await sb.auth.getSession()).data.session;
+    if (h != null && s && s.user.id === o.uid && h !== (o.pin || '')) { o.pin = h; o.napake = 0; o.zaklepDo = 0; shraniOsebe(); }
   }
   function izberi(o) {
     VSTOP++;
     var z = LS.beri('sc-rfid-zadnji', null); if (z && z !== o.uid) LS.pisi('sc-rfid-zadnji', null);   // ob vrnitvi povezave ne vstopi samodejno prejšnja oseba
-    if (o.pin) pinVnos(o, function () { preklopi(o); });
+    if (o.pin) pinVnos(o, function () { preklopi(o); }, sb ? sveziPin(o).catch(function () {}) : null);
     else prijavaPokazi('', o.email);   // brez PIN-a v portalu: geslo, sicer bi lahko kdorkoli vstopil kot ta oseba
   }
   async function preklopi(o) {
-    $('osebeMsg').textContent = '';
+    sporocilo('osebeMsg', '');
     var g = ++VSTOP;
     try {
-      var s = (await sb.auth.getSession()).data.session;
-      if (!s || s.user.id !== o.uid) {
-        var r = await zRokom(sb.auth.refreshSession({ refresh_token: o.refresh }));
-        if (r.error || !r.data || !r.data.session) throw (r.error || new Error('seja'));
-        // supabase-js vrne osvežitev, ki še teče — lahko od prejšnje osebe (rok je potekel, klic pa ne): ne vstopi kot ona
-        if (r.data.session.user.id !== o.uid) throw { message: 'Ni povezave z internetom.', code: 'TIMEOUT' };
-      }
+      await sejaOsebe(o);
       var p = await podatki();
       if (g !== VSTOP) return;
       var s2 = (await sb.auth.getSession()).data.session;
       if (!s2 || s2.user.id !== o.uid) { risiOsebe('Ni povezave z internetom.'); return; }   // seja se je vmes zamenjala
       vstopi(o, p);
-      pinHash(o.uid).then(function (h) { if (h != null && h !== (o.pin || '')) { o.pin = h; shraniOsebe(); } });
+      sveziPin(o).catch(function () {});
     } catch (e) {
       if (g !== VSTOP) return;
       if (e && e.code === '42501') { risiOsebe(NI_DOSTOPA); return; }
@@ -411,8 +457,8 @@
     var r = izr.length ^ d[4].length; for (var i = 0; i < izr.length && i < d[4].length; i++) r |= izr.charCodeAt(i) ^ d[4].charCodeAt(i);
     return r === 0;
   }
-  function pinVnos(o, ob) {
-    if ((o.napake || 0) >= PIN_GESLO) { prijavaPokazi('Preveč napačnih kod.', o.email); return; }
+  function pinVnos(o, ob, svez) {
+    if ((o.napake || 0) >= PIN_GESLO) { prijavaPokazi('Preveč napačnih poskusov.', o.email); return; }
     var el = document.createElement('div'); el.className = 'rfa-pin'; el.setAttribute('role', 'dialog'); el.setAttribute('aria-modal', 'true'); el.setAttribute('aria-label', 'PIN · ' + o.ime);
     var tipke = ['1', '2', '3', '4', '5', '6', '7', '8', '9', 'nazaj', '0', 'brisi'];
     el.innerHTML = '<div class="rfa-pin-in"><span class="pp-av av-ini rfa-ini">' + esc(zacetnice(o.ime)) + '</span><div class="rfa-pin-ime">' + esc(o.ime) + '</div>' +
@@ -440,20 +486,26 @@
     function zapri() { clearInterval(ura); document.removeEventListener('keydown', tipkovnica, true); el.remove(); }
     async function preveri() {
       preverjam = true;
+      if (svez) {   // trenutni PIN iz portala; na slabi povezavi največ 5 s
+        var caka = setTimeout(function () { msg.textContent = 'Preverjam …'; }, 400);
+        await Promise.race([svez, new Promise(function (res) { setTimeout(res, 5000); })]);
+        clearTimeout(caka); if (!el.isConnected) return;
+        msg.textContent = '';
+        if (!o.pin) { zapri(); prijavaPokazi('', o.email); return; }   // PIN je bil v portalu odstranjen
+      }
       var ok = false; try { ok = await pinPravilen(o.pin, buf); } catch (e) {}
       preverjam = false;
       if (ok) { o.napake = 0; o.zaklepDo = 0; shraniOsebe(); zapri(); ob(); return; }
       o.napake = (o.napake || 0) + 1;
       buf = ''; risi();
       pike.classList.remove('narobe'); void pike.offsetWidth; pike.classList.add('narobe');
-      if (o.napake >= PIN_GESLO) { shraniOsebe(); zapri(); prijavaPokazi('Preveč napačnih kod.', o.email); return; }
+      if (o.napake >= PIN_GESLO) { shraniOsebe(); zapri(); prijavaPokazi('Preveč napačnih poskusov.', o.email); return; }
       if (o.napake % PIN_ZAKLEP === 0) { o.zaklepDo = Date.now() + Math.min(15 * 60000, 30000 * Math.pow(2, o.napake / PIN_ZAKLEP - 1)); shraniOsebe(); odstevaj(); return; }
-      shraniOsebe(); msg.textContent = 'Napačna koda.';
+      shraniOsebe(); msg.textContent = 'Napačen PIN';
     }
     function pritisni(t) {
-      if (preverjam) return;
       if (t === 'nazaj') { zapri(); return; }
-      if (zaklenjen()) return;
+      if (preverjam || zaklenjen()) return;
       if (t === 'brisi') { buf = buf.slice(0, -1); risi(); return; }
       if (buf.length >= PIN_DOLZ) return;
       msg.textContent = ''; buf += t; risi();
@@ -493,7 +545,7 @@
       b.addEventListener('click', function () {
         zapriMeni();
         if (b.dataset.a === 'zamenjaj') zamenjaj();
-        else if (b.dataset.a === 'zadnji') { var zl = rfZadnjiListi(); if (zl) rfNatisni(zl.map(function (l) { return l.note; }), null); }
+        else if (b.dataset.a === 'zadnji') { var zl = rfZadnjiListi(); if (zl) rfNatisniZadnje(zl); }
         else if (b.dataset.a === 'tema') temaNastavi(temaJe() === 'dark' ? 'light' : 'dark');
         else if (b.dataset.a === 'zvok') { ZV.vkl = !ZV.vkl; LS.pisi('sc-rfa-zvok', ZV.vkl); if (ZV.vkl) zvTik(); }
         else if (b.dataset.a === 'varcno') { LS.pisi('sc-rfa-varcno', !rfaVarcno()); rfaVarcnoUporabi(); }
@@ -513,7 +565,7 @@
      (lahko več strank), aplikacija razvrsti po strankah, Potrdi pri oddaji vsaki ustvari spremni list.
      Označi: stranka + artikel + novi čipi. Poišči: skeniran kos (stranka, artikel, pranja, zgodovina). */
   var RF = { nacin: 'oddaja', idx: {}, vprasan: {}, sken: [], skenSet: {}, kljuc: null, org: null, art: '', arts: {}, rezultat: null, most: null, najdeni: null, gen: 0,
-    izlocene: {}, vkl: { prest: false, drugje: false }, isciGen: 0, isciNapake: 0, vrsta: [], oznacujem: false, potrjujem: false };
+    odlozeni: [], izlocene: {}, vkl: { prest: false, drugje: false }, isciGen: 0, isciNapake: 0, vrsta: [], oznacujem: false, potrjujem: false };
   (function () {
     var n = LS.beri('sc-rfa-nacin', 'oddaja'); if (['oddaja', 'prevzem', 'oznaci', 'poisci'].indexOf(n) >= 0) RF.nacin = n;
     // stranka in artikel za Označi veljata 8 ur (naslednji dan ali druga oseba začne brez)
@@ -524,6 +576,7 @@
       RF.sken = s.sken.filter(function (e) { return /^[0-9A-F]{8,64}$/.test(e); }); RF.sken.forEach(function (e) { RF.skenSet[e] = 1; });
       RF.kljuc = nov ? (s.kljuc || null) : null;   // ključa iz skupnega zapisa ne uporabi (lahko ga je porabil portal)
       if (s.izlocene && typeof s.izlocene === 'object') RF.izlocene = s.izlocene;
+      if (Array.isArray(s.odlozeni)) RF.odlozeni = s.odlozeni.filter(function (e) { return /^[0-9A-F]{8,64}$/.test(e); });
     }
   })();
   var RF_NACINI = [['oddaja', 'Oddaja'], ['prevzem', 'Prevzem'], ['oznaci', 'Označi'], ['poisci', 'Poišči']];
@@ -535,7 +588,7 @@
   // čitalec kot tipkovnica: le čista številka (24+ šestnajstiških znakov, cele besede po 4) — »EPC:…«, pol številke ali dve skupaj ne
   function rfEpcVnos(s) { var e = String(s || '').replace(/\s+/g, ''); return /^[0-9A-Fa-f]+$/.test(e) && e.length >= 24 && e.length <= 64 && e.length % 4 === 0 ? e.toUpperCase() : null; }
   function rfKljuc() { try { return crypto.randomUUID(); } catch (e) { return 'xxxxxxxx-xxxx-4xxx-8xxx-xxxxxxxxxxxx'.replace(/x/g, function () { return (Math.random() * 16 | 0).toString(16); }); } }
-  function rfShrani() { LS.pisi('sc-rfa-sken', { sken: RF.sken, kljuc: RF.kljuc, izlocene: RF.izlocene }); }
+  function rfShrani() { LS.pisi('sc-rfa-sken', { sken: RF.sken, kljuc: RF.kljuc, izlocene: RF.izlocene, odlozeni: RF.odlozeni }); }
   function rfShraniOznaci() { LS.pisi('sc-rfa-oznaci', RF.org ? { org: RF.org, art: RF.art, cas: Date.now() } : null); }
   // stranka in artikel za Označi veljata 8 ur od zadnje uporabe (preverjeno tudi, ko aplikacija pride iz ozadja)
   function rfOznaciVelja() {
@@ -616,8 +669,17 @@
   }
   function rfNacin(n) {
     if (n === RF.nacin || RF.potrjujem || RF.oznacujem) return;   // med klicem ostane isti način (skeniranje in ključ)
-    // v Označi gredo le neoznačeni čipi: že označen kos bi se sicer potiho prestavil na drug artikel
-    if (n === 'oznaci' && RF.sken.length) { RF.sken = RF.sken.filter(function (e) { return rfZnan(e) && !rfZivi(e).length; }); RF.skenSet = {}; RF.sken.forEach(function (e) { RF.skenSet[e] = 1; }); }
+    // v Označi gredo le neoznačeni čipi: že označen kos bi se sicer potiho prestavil na drug artikel. Cel voziček počaka
+    // in se ob vrnitvi v Oddajo ali Prevzem pokaže z na novo označenimi kosi (prej ga je bilo treba skenirati še enkrat)
+    var vrnjeni = false;
+    if (n === 'oznaci' && RF.sken.length) {
+      if (RF.nacin === 'oddaja' || RF.nacin === 'prevzem') RF.odlozeni = RF.sken.slice();
+      RF.sken = RF.sken.filter(function (e) { return rfZnan(e) && !rfZivi(e).length; });
+    } else if (n !== 'oznaci' && RF.odlozeni.length) {
+      var bili = {}; RF.odlozeni.forEach(function (e) { bili[e] = 1; });
+      RF.sken = RF.odlozeni.concat(RF.sken.filter(function (e) { return !bili[e]; })); RF.odlozeni = []; vrnjeni = true;
+    }
+    RF.skenSet = {}; RF.sken.forEach(function (e) { RF.skenSet[e] = 1; });
     RF.kljuc = null; RF.vkl = { prest: false, drugje: false };
     rfShrani();
     RF.nacin = n; RF.rezultat = null; RF.najdeni = null; RF.kartica = null;
@@ -625,6 +687,7 @@
     document.querySelectorAll('#nacini [data-nacin]').forEach(function (b) { var on = b.dataset.nacin === n; b.classList.toggle('on', on); b.setAttribute('aria-selected', on); });
     rfMocNastavi(rfMocNacin());
     rfRisi();
+    if (vrnjeni) rfIsci();   // na novo označeni kosi
   }
   function rfRisi() {
     var t = $('rfTelo'); if (!t) return;
@@ -804,7 +867,7 @@
       });
       var n = RF.org ? rfZaOznaciti().length : 0, ta = IME[RF.org] || 'izbrana stranka', cakaO = RF.sken.some(function (e) { return !rfZnan(e); });
       var vklGumb = function (k) { var on = RF.vkl[k]; return '<button type="button" class="cgrp-btn ghost' + (on ? ' on' : '') + '" data-rf="vkl-' + k + '" aria-pressed="' + on + '"' + dis + '>' + (on ? 'Vključeno' : (k === 'drugje' ? 'Preseli' : 'Prestavi')) + '</button>'; };
-      rfStevec(nEl, n); lab.textContent = 'za označiti';
+      rfStevec(nEl, n); lab.textContent = 'za označitev';
       if (novi) vrst.push(vr('Novi čipi', novi));
       if (znova) vrst.push(vr('Znova v uporabi', znova, '', 'odpisani ali izgubljeni'));
       Object.keys(prest).forEach(function (i, ix) { vrst.push(vr('Drug artikel', prest[i], RF.vkl.prest ? '' : 'opoz', i + ' → ' + cilj, ix ? '' : vklGumb('prest'))); });
@@ -867,14 +930,14 @@
     if (a === 'oznaci') {
       if (RF.oznacujem || RF.potrjujem) return;
       rfMostKlic('ustavi'); toastSkrij();
-      var prej = rfZaOznaciti().length;   // število na gumbu
+      var naGumbu = rfZaOznaciti().length;
       RF.oznacujem = true; rfOsvezi();
       try {
         rfPozabi(RF.sken);   // vsi čipi znova, ne le nevprašani
         try { await rfIsci(true); } catch (e) { zvNapaka(); rfIsciNapaka(e, true); return; }   // pošlje se točno to, kar je prikazano
         var o = RF.org, epcs = rfZaOznaciti(), posnetek = RF.sken.slice();
         if (!o || !epcs.length || !rfArtikelZnan()) return;
-        if (epcs.length !== prej) { zvNapaka(); toast('Stanje čipov se je vmes spremenilo'); return; }   // prikaz se osveži; oseba potrdi znova
+        if (epcs.length !== naGumbu) { zvNapaka(); toast('Stanje čipov se je vmes spremenilo'); return; }   // prikaz se osveži; oseba potrdi znova
         var r = await zRokom(sb.rpc('rfid_oznaci', { p_org: o, p_article: RF.art, p_epcs: epcs, p_preseli: !!RF.vkl.drugje }));
         if (r.error) throw r.error;
         var d = r.data || {}, n = (d.novih || 0) + (d.prestavljenih || 0) + (d.preseljenih || 0), art = ((RF.arts[o] || []).filter(function (x) { return x.id === RF.art; })[0] || {}).ime || '';
@@ -937,7 +1000,7 @@
       var izbor = { posnetek: RF.sken.slice(), epcs: rfZaPoslati() };
       var vrst = r.stranke.map(function (g) { var z = odd && g.ze; return { ime: g.ime, n: g.n, opis: z ? rfZeBesedilo(g) : '', cls: z ? 'opoz' : '' }; });
       if (r.nezn.length + r.dvo.length) vrst.push({ ime: 'Ne šteje se', n: r.nezn.length + r.dvo.length, cls: 'tiho',
-        opis: [r.nezn.length ? stevilo(r.nezn.length) + ' neoznačenih' : '', r.dvo.length ? stevilo(r.dvo.length) + ' pri več strankah' : ''].filter(Boolean).join(' · ') });
+        opis: [r.nezn.length ? sklonNeoznacenih(r.nezn.length) : '', r.dvo.length ? stevilo(r.dvo.length) + ' pri več strankah' : ''].filter(Boolean).join(' · ') });
       // delavec je s Potrdi označil konec; če ni česa odločiti, gre naprej samo (neoznačeni kosi, že oddano: odloči človek)
       var cisto = !r.nezn.length && !r.dvo.length && !(odd && r.stranke.some(function (g) { return g.ze; }));
       var ok = await rfOkno({ naslov: odd ? 'Ustvari ' + sklonListovToz(r.stranke.length) : 'Zabeleži prevzem', vrstice: vrst, samodejno: cisto ? RF_SAMO_MS : 0,
@@ -1024,8 +1087,8 @@
   }
   function rfTiskStanje() {
     var st = document.querySelector('[data-rf-tisk-st]'), g = document.querySelector('[data-rf-tisk] span'), t = RF.rezultat && RF.rezultat.tisk; if (!st) return;
-    st.textContent = t === 'tiskam' ? 'Tiskam …' : t === 'natisnjeno' ? 'Poslano na tiskalnik' : '';
-    if (g) g.textContent = t === 'natisnjeno' ? 'Natisni znova' : 'Natisni';
+    st.textContent = t === 'tiskam' ? 'Tiskam …' : t === 'natisnjeno' ? 'Poslano na tiskalnik' : t === 'neznano' ? 'Tiskalnik ni potrdil tiska' : '';
+    if (g) g.textContent = t === 'natisnjeno' || t === 'neznano' ? 'Natisni znova' : 'Natisni';
   }
   var IKO_TISK = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9V3h12v6"/><rect x="3" y="9" width="18" height="8" rx="2"/><path d="M6 14h12v7H6z"/></svg>';
 
@@ -1033,8 +1096,14 @@
   function rfRisiPoisci(t) {
     t.innerHTML = '<div class="uc-card rf-sken rf-isci">' + rfVnosHtml() + '</div><div id="rfaKos"></div>';
     rfVezi();
-    $('rfaKos').addEventListener('click', function (e) { var b = e.target.closest('[data-rf-ozn]'); if (b) rfOznaka(b); });
+    $('rfaKos').addEventListener('click', function (e) { var b = e.target.closest('[data-rf-ozn]'); if (b) { rfOznaka(b); return; } if (e.target.closest('[data-rf-v-oznaci]') && RF.najdeni) rfVOznaci(RF.najdeni.epc); });
     rfRisiNajdene();
+  }
+  function rfVOznaci(epc) {
+    if (RF.potrjujem || RF.oznacujem) return;
+    if (!RF.skenSet[epc]) { RF.skenSet[epc] = 1; RF.sken.push(epc); }
+    RF.idx[epc] = []; delete RF.vprasan[epc];
+    rfNacin('oznaci'); rfIsci();
   }
   // madež / ponovno pranje: en kos naenkrat; sprememba je dogodek v zgodovini (rfid_oznaka)
   async function rfOznaka(b) {
@@ -1077,6 +1146,7 @@
       var v = (r[0].data || []).map(function (s) { return { t: RF_TIPI[s.tip] || s.tip, d: s.created_at }; })
         .concat((r[1].data || []).map(function (d) { return { t: (RF_TIPI[d.tip] || d.tip) + (d.opis ? ' · ' + d.opis : ''), d: d.created_at }; }))
         .sort(function (a, b) { return String(b.d).localeCompare(String(a.d)); }).slice(0, 12);
+      if (k.created_at && !v.some(function (z) { return z.t === RF_TIPI.oznacevanje; })) v.push({ t: RF_TIPI.oznacevanje, d: k.created_at });   // starejši kos: označitev ni več med zadnjimi dogodki
       RF.najdeni.zgod[k.id] = v;
       rfRisiNajdene();
     } catch (e) {}
@@ -1085,7 +1155,7 @@
     var el = $('rfaKos'); if (!el) return;
     if (RF.kartica) { el.innerHTML = rfKartNajdenaHtml(RF.kartica); return; }
     var n = RF.najdeni; if (!n) { el.innerHTML = ''; return; }
-    if (!n.kosi.length) { el.innerHTML = '<div class="uc-card rfa-prazno"><h3>Čip ' + esc(rfKratko(n.epc)) + ' ni označen</h3></div>'; return; }
+    if (!n.kosi.length) { el.innerHTML = '<div class="uc-card rfa-prazno"><h3>Čip ' + esc(rfKratko(n.epc)) + ' ni označen</h3><button type="button" class="cgrp-btn ghost" data-rf-v-oznaci>Označi</button></div>'; return; }
     el.innerHTML = n.kosi.map(function (k) {
       var p = rfPogresan(k), cls = k.stanje !== 'aktiven' ? ' tiho' : p ? ' opoz' : '';
       var zg = n.zgod[k.id];
@@ -1094,7 +1164,7 @@
         '<button type="button" class="cgrp-btn' + (k.madez ? ' on' : ' ghost') + '" data-rf-ozn="madez" data-kos="' + esc(k.id) + '" aria-pressed="' + !!k.madez + '">Madež</button>' +
         '<button type="button" class="cgrp-btn' + (k.ponovno ? ' on' : ' ghost') + '" data-rf-ozn="ponovno" data-kos="' + esc(k.id) + '" aria-pressed="' + !!k.ponovno + '">Ponovno pranje</button></div>' : '';
       return '<div class="uc-card rfa-kos"><h3>' + esc(k.naziv || 'Kos') + '</h3><span class="rfa-kos-stanje' + cls + '">' + esc((p || rfKje(k)) + (ozn ? ' · ' + ozn : '')) + '</span>' +
-        '<dl class="okno-dl"><dt>Stranka</dt><dd>' + esc(IME[k.org_id] || '') + '</dd><dt>Pranj</dt><dd>' + stevilo(k.pranj || 0) + (k.ponovno_st ? ' · ' + stevilo(k.ponovno_st) + '× ponovno' : '') + '</dd><dt>Označen</dt><dd>' + esc(datumCas(k.created_at)) + '</dd><dt>Čip</dt><dd class="rf-epc">' + esc(k.epc) + '</dd></dl>' + gumbi +
+        '<dl class="okno-dl"><dt>Stranka</dt><dd>' + esc(IME[k.org_id] || '') + '</dd><dt>Pranj</dt><dd>' + stevilo(k.pranj || 0) + (k.ponovno_st ? ' · ' + stevilo(k.ponovno_st) + '× ponovno' : '') + '</dd><dt>Čip</dt><dd class="rf-epc">' + esc(k.epc) + '</dd></dl>' + gumbi +
         (zg && zg.length ? '<div class="rf-zgod">' + zg.map(function (z) { return '<div class="rf-zg"><span>' + esc(z.t) + '</span><span class="u-sub">' + esc(datumCas(z.d)) + '</span></div>'; }).join('') + '</div>' : '') + '</div>';
     }).join('');
   }
@@ -1200,6 +1270,10 @@
       '<div class="sc-dates">Oddaja: ' + datumDan(n.doc_date) + izdal + prevoz + '</div></div><div class="sc-sign">Podpis</div></div>' +
       '<table class="sc-table"><thead><tr><th class="l">Naziv artikla</th><th>Kosov</th></tr></thead><tbody>' + rows + '</tbody></table>' + opomba;
   }
+  function rfNatisniZadnje(listi) {   // iz menija: brez zaslona z izidom, zato sporočilo
+    if (rfTiskNaVoljo()) toast('Tiskam …');
+    rfNatisni(listi.map(function (l) { return l.note; }), null).then(function (i) { if (i === 'natisnjeno') toast('Poslano na tiskalnik'); else if (i === 'neznano') toast('Tiskalnik ni potrdil tiska'); });
+  }
   var _tiskamDo = 0;
   async function rfNatisni(ids, gumb) {
     if (!ids.length || Date.now() < _tiskamDo) return;   // dvojni dotik ne pošlje dvakrat
@@ -1213,6 +1287,7 @@
       _tiskamDo = Date.now() + 3500;
       var izid = await rfTiskNaravnost(listi, naslov);
       if (izid && izid.ok) return 'natisnjeno';
+      if (izid && izid.napaka === 'neznano') return 'neznano';   // dokument je tiskalnik najbrž dobil, ni pa odgovoril: okno Androida bi ga natisnilo še enkrat
       // brez neposrednega tiska (starejša aplikacija, tiskalnik ni dosegljiv): okno Androida
       var telesa = []; listi.forEach(function (n) { telesa.push(listTelo(n), listTelo(n)); });   // dva izvoda, kot na tablici
       var html = dokHtml(naslov, telesa);
@@ -1223,7 +1298,7 @@
     finally { if (gumb) { gumb.disabled = false; gumb.classList.remove('nalaga'); } }
   }
   // ── Neposreden tisk (aplikacija za C72 od 1.7): isti PDF kot v portalu, dva izvoda kot na tablici; izid pride z dogodkom »tisk« ──
-  var _pdfModuli = null, _tiskIzid = null;
+  var _pdfModuli = null, _tiskVrsta = [];
   function rfTiskNaVoljo() { return !!(window.ScRfid && typeof window.ScRfid.natisniPdf === 'function'); }
   function rfNaloziSkript(pot) { return new Promise(function (ok, ne) { var s = document.createElement('script'); s.src = pot; s.onload = ok; s.onerror = ne; document.head.appendChild(s); }); }
   function rfPdfModuli() {
@@ -1239,13 +1314,21 @@
       kg: Number(n.weight_kg) > 0 ? tezaFmt(n.weight_kg) : '', opomba: n.opomba_stranka || '' };
   }
   function rfPdfBase64(doc) { var u = doc.build(), s = ''; for (var i = 0; i < u.length; i += 0x8000) s += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000)); return btoa(s); }
+  // aplikacija jemlje naloge po vrsti in za vsako javi natanko en izid: ta pripada prvi v vrsti
   function rfTiskPoslji(b64, naslov, strani) {
     return new Promise(function (res) {
-      var rok = setTimeout(function () { konec({ ok: false, napaka: 'cas' }); }, 45000 + (strani || 1) * 8000);   // tiskalnik brez PDF: vsako stran izriše aplikacija
-      function konec(d) { clearTimeout(rok); _tiskIzid = null; res(d); }
-      _tiskIzid = konec;
-      try { window.ScRfid.natisniPdf(b64, naslov); } catch (e) { konec({ ok: false, napaka: 'most' }); }
+      var n = { res: res, rok: null, ms: 45000 + (strani || 1) * 8000 };   // tiskalnik brez PDF: vsako stran izriše aplikacija
+      _tiskVrsta.push(n); if (_tiskVrsta.length === 1) rfTiskRok(n);
+      try { window.ScRfid.natisniPdf(b64, naslov); } catch (e) { _tiskVrsta.splice(_tiskVrsta.indexOf(n), 1); clearTimeout(n.rok); res({ ok: false, napaka: 'most' }); }
     });
+  }
+  function rfTiskRok(n) {
+    n.rok = setTimeout(function () { n.res({ ok: false, napaka: 'neznano' }); var b = _tiskVrsta[_tiskVrsta.indexOf(n) + 1]; if (b && !b.rok) rfTiskRok(b); }, n.ms);
+  }
+  function rfTiskIzid(d) {
+    var n = _tiskVrsta.shift(); if (!n) return;
+    clearTimeout(n.rok); n.res(d);
+    if (_tiskVrsta[0] && !_tiskVrsta[0].rok) rfTiskRok(_tiskVrsta[0]);
   }
   async function rfTiskNaravnost(listi, naslov) {
     if (!rfTiskNaVoljo()) return null;
@@ -1257,7 +1340,7 @@
       return await rfTiskPoslji(rfPdfBase64(doc), naslov, doc.pages.length);
     } catch (e) { return null; }
   }
-  function rfTiskNapaka(k) { return { 'ni-najden': 'Tiskalnik ni najden v omrežju.', 'ne-sprejema': 'Tiskalnik trenutno ne sprejema nalog.', 'format': 'Tiskalnik ne sprejme dokumenta.' }[k] || 'Povezava s tiskalnikom ni uspela.'; }
+  function rfTiskNapaka(k) { return { 'ni-najden': 'Tiskalnik ni najden v omrežju.', 'ne-sprejema': 'Tiskalnik trenutno ne sprejema nalog.', 'format': 'Tiskalnik ne sprejme dokumenta.', 'vec': 'V omrežju je več tiskalnikov. Vpiši naslov pravega.', 'neznano': 'Tiskalnik ni potrdil tiska.' }[k] || 'Povezava s tiskalnikom ni uspela.'; }
   // Skrbnik: naslov tiskalnika (prazno = poišče ga v omrežju) in poskusna stran
   async function rfTiskalnik() {
     var t = {}; try { t = JSON.parse(window.ScRfid.tiskalnik()) || {}; } catch (e) {}
@@ -1408,7 +1491,7 @@
         if (g !== S.gen) return;
         S.zeton = k.zeton;
         rfMostKlic('karticaVpisi', JSON.stringify({ uid: uid, glavni: k.glavni, bralni: k.bralni, zeton: k.zeton, ponovno: !!ponovno }));
-        S.ura = setTimeout(function () { if (g === S.gen && S.delo) neuspeh('Vpis ni uspel — prisloni kartico znova'); }, 20000);
+        S.ura = setTimeout(function () { if (g === S.gen && S.delo) neuspeh('Vpis ni uspel. Prisloni kartico znova.'); }, 20000);
       } catch (e) { if (g === S.gen) neuspeh(e.message); }
     }
     function neuspeh(besedilo) {
@@ -1431,7 +1514,7 @@
         if (g !== S.gen) return;
         zvNapaka();
         stanje('napaka', e.message, 'napaka');   // kartica je vpisana, žeton še ni shranjen: ponovi le shranjevanje
-        gumbi([{ t: 'Poskusi znova', glavni: true, f: dodeli }]);
+        gumbi([{ t: 'Nazaj', f: seznam }, { t: 'Poskusi znova', glavni: true, f: dodeli }]);
       }
     }
     _kartDogodek = function (d) {
@@ -1452,7 +1535,7 @@
         clearTimeout(S.ura); dodeli();
       } else if (d.stanje === 'napaka' && S.delo) {
         if (d.uid) S.ponovno[d.uid] = true;   // napol vpisana kartica: naslednji prislon jo prepiše brez vprašanja
-        neuspeh(d.odmaknjena ? 'Kartica je bila odmaknjena — prisloni jo znova' : (d.sporocilo || 'Vpis ni uspel'));
+        neuspeh(d.odmaknjena ? 'Kartica je bila odmaknjena. Prisloni jo znova.' : (d.sporocilo || 'Vpis ni uspel'));
       }
     };
     seznam();
@@ -1488,7 +1571,7 @@
   var IKO_DESNO = '<svg class="rf-cit-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>';
   function rfCitHtml() {
     return '<div class="rf-cit" id="rfCit">' +
-      '<button type="button" class="rf-cit-cip" id="rfCitCip" aria-haspopup="dialog"><i class="rf-cit-pika" aria-hidden="true"></i><span class="rf-cit-t"></span>' + IKO_DESNO + '</button>' +
+      '<button type="button" class="rf-cit-cip" id="rfCitCip" aria-haspopup="dialog"><span class="rf-cit-t"></span>' + IKO_DESNO + '</button>' +
       '<p class="rf-cit-nap" aria-live="polite" hidden></p>' +
       '<button type="button" class="rf-beri" id="rfBeri"><i class="rf-pika" aria-hidden="true"></i><span></span></button></div>';
   }
@@ -1518,7 +1601,7 @@
       if (s.izbran === 'ur4') ime = 'UR4';   // naslov je v oknu čitalca; v vrstici le ime in doseg (sicer odrezano na telefonu)
       var moc = (RF_MOC_IME.filter(function (m) { return m[0] === rfMocStopnja(s.moc || 20); })[0] || [])[1];
       c.querySelector('.rf-cit-t').textContent = ime + (moc ? ' · ' + moc : '');
-      var nap = c.querySelector('.rf-cit-nap'); nap.hidden = st !== 'napaka'; nap.textContent = st === 'napaka' ? (s.napaka || 'Čitalec ni povezan.') : '';
+      var nap = c.querySelector('.rf-cit-nap'); nap.hidden = st !== 'napaka'; nap.textContent = st === 'napaka' ? brezPike(s.napaka || 'Čitalec ni povezan') : '';
       var g = $('rfBeri');
       g.querySelector('span').textContent = st === 'bere' ? 'Ustavi' : st === 'odpiram' ? 'Povezujem' : st === 'napaka' ? 'Poveži' : 'Beri';
       g.disabled = st === 'odpiram'; g.classList.toggle('on', st === 'bere');
@@ -1563,7 +1646,7 @@
       sez.innerHTML = (s.bralniki || []).map(function (b) {
         var on = b.id === s.izbran;
         return '<button type="button" role="radio" aria-checked="' + on + '" class="rf-cit-moz' + (on ? ' on' : '') + '" data-b="' + esc(b.id) + '"><span>' + esc(RF_BRALNIKI[b.id] || b.ime) + '</span>' +
-          (on ? '<i class="rf-cit-pika" data-st="' + st + '" aria-hidden="true"></i>' : '') + '</button>';
+          (on && st === 'napaka' ? '<span class="rf-cit-ni">ni povezan</span>' : '') + '</button>';
       }).join('');
     }
     var u4 = ok.querySelector('.rf-cit-ur4'); u4.hidden = s.izbran !== 'ur4'; ok.querySelector('.rf-cit-ur4-t').textContent = s.ur4 || '—';
@@ -1620,7 +1703,7 @@
         if (!!d.bere !== !!prej.bere) rfCuvajStanje(!!d.bere);
         if (d.bere && !prej.bere && RF.rezultat && !$('app').hidden && !modalOdprt()) { RF.rezultat = null; rfRisi(); }   // nov pritisk po ustvarjenih listih = novo skeniranje
       } else if (d.tip === 'epc' && Array.isArray(d.epc)) { if (RF.ustaviOdstevanje) RF.ustaviOdstevanje(); rfMostEpci(d.epc); }
-      else if (d.tip === 'tisk' && _tiskIzid) _tiskIzid(d);
+      else if (d.tip === 'tisk') rfTiskIzid(d);
       else if (d.tip === 'kartica') { if (_kartDogodek) _kartDogodek(d); else if (RF.nacin === 'poisci') rfKartPoisci(d); }
     });
     rfMocNastavi(rfMocNacin());
@@ -1654,7 +1737,7 @@
   /* ══════════ NOVA RAZLIČICA ══════════
      C72 je lahko odprt ves dan: ko je objavljena nova različica, se aplikacija naloži znova, a le, ko miruje
      (brez skeniranja, okna, rezultata in branja) — nič se ne izgubi. */
-  var RF_VER = '5.19';   // ob objavi enako kot APP_VERZIJA v portalu (prvi »v« v spremembe.json)
+  var RF_VER = '5.20';   // ob objavi enako kot APP_VERZIJA v portalu (prvi »v« v spremembe.json)
   async function rfPreveriRazlicico() {
     try {
       var r = await _izvFetch('../spremembe.json?v=' + Date.now(), { cache: 'no-store' }); if (!r.ok) return;
@@ -1677,6 +1760,7 @@
     temaNastavi(temaJe());
     $('prijavaForm').addEventListener('submit', prijava);
     $('nazajOsebe').addEventListener('click', function () { risiOsebe(); });
+    gesloOko($('geslo'));
     $('temaAuth').addEventListener('click', function () { temaNastavi(temaJe() === 'dark' ? 'light' : 'dark'); });
     $('jaz').addEventListener('click', meni);
     if (!sb) { prijavaPokazi('Ni povezave z internetom.'); return; }
@@ -1684,7 +1768,7 @@
     var zadnji = LS.beri('sc-rfid-zadnji', null), o = zadnji && oseba(zadnji), s = null, pozno = false, g = ++VSTOP;
     // ne prazen zaslon: po 4 s »Kdo dela« (ali prijava), dokler seja in podatki ne pridejo; izbira osebe vmes ima prednost (VSTOP)
     var cakaj = setTimeout(function () { pozno = true; if (OSEBE.length) risiOsebe('Povezujem …'); else prijavaPokazi(); }, 4000);
-    var prehiten = function () { clearTimeout(cakaj); if (pozno && $('osebeMsg').textContent === 'Povezujem …') $('osebeMsg').textContent = ''; };   // oseba je vmes izbrala sama
+    var prehiten = function () { clearTimeout(cakaj); if (pozno && $('osebeMsg').textContent === 'Povezujem …') sporocilo('osebeMsg', ''); };   // oseba je vmes izbrala sama
     try { s = (await sb.auth.getSession()).data.session; } catch (e) {}
     if (g !== VSTOP) { prehiten(); return; }
     if (o && s && s.user && s.user.id === o.uid) {   // zadnja oseba ostane prijavljena
@@ -1699,7 +1783,7 @@
     clearTimeout(cakaj);
     if (OSEBE.length) risiOsebe(); else if (!pozno) prijavaPokazi();   // prijava je že odprta: ne briši, kar je oseba vmes vpisala
   }
-  function zagon2() { var zadnji = LS.beri('sc-rfid-zadnji', null), o = zadnji && oseba(zadnji); if (o) preklopi(o); else $('osebeMsg').textContent = ''; }
+  function zagon2() { var zadnji = LS.beri('sc-rfid-zadnji', null), o = zadnji && oseba(zadnji); if (o) preklopi(o); else sporocilo('osebeMsg', ''); }
   if ('serviceWorker' in navigator && location.protocol === 'https:') { try { navigator.serviceWorker.register('sw.js', { scope: './' }); } catch (e) {} }
   zagon();
 })();

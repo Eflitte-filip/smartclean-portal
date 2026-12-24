@@ -10,11 +10,13 @@ function grab(name) {
 }
 
 let _ucDonutRange = '3m', _ucDonutMonth = null, _ucSort = 'kg_desc';
-let _ucDonutFak = {}, _ucDonutEurKljuc = null, _ucDonutEurKg = null, _kgVseMap = null, UCEN_LISTI = [];
+let _ucPr = { kljuc: null, fak: {}, naKg: null }, _kgVseMap = null, UCEN_LISTI = [];
 const ORGIME = { a: 'Zlata Ladjica', b: 'Češka Koča', c: 'Perk', d: 'Ana' };
 const danes10 = () => '2026-09-23';
+const datum = d => d.split('-').reverse().map(Number).join('. ');
 const ucMesecIme = mk => ['januar','februar','marec','april','maj','junij','julij','avgust','september','oktober','november','december'][+mk.slice(5,7)-1] + ' ' + mk.slice(0,4);
-eval(grab('ucDonutObdobje') + grab('ucKgObseg') + grab('ucKgMesecev') + grab('ucObdobjeLbl') + grab('ucEvidencaData'));
+Date = class extends Date { constructor(...a) { if (a.length) super(...a); else super('2026-09-23T10:00:00'); } };
+eval(grab('obdobje') + grab('ucPrometIma') + grab('ucDonutObdobje') + grab('ucKgObseg') + grab('ucKgMesecev') + grab('ucObdobjeLbl') + grab('ucEvidencaData'));
 
 let pass = 0, fail = 0;
 const t = (n, c, got) => { if (c) { pass++; console.log('  ok   ' + n); } else { fail++; console.log('  FAIL ' + n + (got !== undefined ? '  -> ' + JSON.stringify(got) : '')); } };
@@ -38,31 +40,29 @@ _ucDonutRange = 'vse';
 d = ucEvidencaData();
 t('vse: iz _kgVseMap, vse stranke', d.arr.length === 4, imena(d));
 t('vse: skupna kilaža', d.kgSkup === 5347, d.kgSkup);
-t('vse: napis obdobja', d.obLabel === 'ves čas', d.obLabel);
+t('vse: napis obdobja', d.obLabel === 'do 23. 9. 2026', d.obLabel);
 
 _ucDonutRange = '3m';
 d = ucEvidencaData();
 t('3m: zadnji trije meseci (jul–sep 2026)', d.arr.length === 3, imena(d));
-t('3m: napis obdobja', d.obLabel === 'zadnji 3 meseci', d.obLabel);
+t('3m: napis obdobja', d.obLabel.replace(/\u00a0/g, ' ') === '1. 7. – 23. 9.', d.obLabel);
 
 // ── €/kg pride iz istega izračuna kot lestvica »Promet po strankah« ─────────
 _ucDonutRange = 'mesec'; _ucDonutMonth = '2026-08';
-_ucDonutFak = { a: { kg: 1860, neto: 5803.2 }, b: { kg: 300, neto: 900 } };
-_ucDonutEurKljuc = 'M2026-08'; _ucDonutEurKg = 2.53;
+_ucPr = { kljuc: 'M|2026-08', fak: { a: { kg: 1860, neto: 5803.2 }, b: { kg: 300, neto: 900 } }, naKg: 2.53 };
 d = ucEvidencaData();
 t('€/kg = neto/kg', Math.abs(d.arr[0].eur - 3.12) < 0.001, d.arr[0].eur);
 t('€/kg pripravljen', d.eurReady === true);
 t('skupni €/kg iz glave strani', d.eurTot === 2.53, d.eurTot);
 
-_ucDonutEurKljuc = 'M2026-07';   // prihodek za DRUGO obdobje
+_ucPr.kljuc = 'M|2026-07';   // prihodek za DRUGO obdobje
 d = ucEvidencaData();
 t('tuj ključ → €/kg se ne pokaže', d.eurReady === false && d.arr[0].eur === null, [d.eurReady, d.arr[0].eur]);
 t('tuj ključ → skupni €/kg prazen', d.eurTot === null, d.eurTot);
 
 // ── razvrščanje: trije stolpci, obe smeri ───────────────────────────────────
 _ucDonutRange = 'vse';
-_ucDonutFak = { a: { kg: 100, neto: 100 }, b: { kg: 100, neto: 300 }, c: { kg: 100, neto: 200 } };  // d nima prihodka
-_ucDonutEurKljuc = 'V'; _ucDonutEurKg = 1.5;
+_ucPr = { kljuc: 'V|2026-09-23', fak: { a: { kg: 100, neto: 100 }, b: { kg: 100, neto: 300 }, c: { kg: 100, neto: 200 } }, naKg: 1.5 };  // d nima prihodka
 
 _ucSort = 'kg_desc'; t('kg padajoče', imena(ucEvidencaData()).join(',') === 'Zlata Ladjica,Češka Koča,Perk,Ana', imena(ucEvidencaData()));
 _ucSort = 'kg_asc';  t('kg naraščajoče', imena(ucEvidencaData()).join(',') === 'Ana,Perk,Češka Koča,Zlata Ladjica', imena(ucEvidencaData()));

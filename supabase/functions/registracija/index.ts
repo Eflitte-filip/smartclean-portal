@@ -171,7 +171,7 @@ async function poslji(komu: string, zadeva: string, html: string, besedilo: stri
 }
 
 function pismoRegistracija(ime: string, otp: string) {
-  const naslov = "Potrdite e-poštni naslov";
+  const naslov = "Potrdite e-naslov";
   const prvo = ime.split(" ")[0];
   return {
     zadeva: `${otp} je vaša koda za SmartClean`,
@@ -190,10 +190,10 @@ function pismoGeslo(otp: string) {
   };
 }
 
-// ── koda iz e-pošte: preverjanje atomarno v bazi (reg_poskus: zaklep vrstice, 5 poskusov na kodo, 10 napak na naslov v 24 h) ──
-async function preveriKodo(email: string, namen: "registracija" | "geslo", otp: string) {
+// ── koda iz e-pošte: preverjanje atomarno v bazi (reg_poskus: zaklep vrstice, 5 poskusov na kodo, v 24 h 10 napak z ene naprave in 30 na naslov) ──
+async function preveriKodo(email: string, namen: "registracija" | "geslo", otp: string, ip: string) {
   const hash = /^\d{6}$/.test(otp) ? await zgosti(otp + ":" + email) : "-";
-  const { data: r, error } = await admin.rpc("reg_poskus", { p_email: email, p_namen: namen, p_hash: hash });
+  const { data: r, error } = await admin.rpc("reg_poskus", { p_email: email, p_namen: namen, p_hash: hash, p_ip: ip });
   if (error) throw error;
   if (r?.ok) return { z: r as { id: string; ime: string | null; povabilo_id: string | null } };
   const n = String(r?.napaka ?? "ni");
@@ -291,7 +291,7 @@ async function obravnavaj(req: Request): Promise<Response> {
   if (dejanje === "potrdi") {
     const email = normEmail(telo.email), otp = String(telo.koda ?? "").replace(/\D/g, ""), geslo = String(telo.geslo ?? "");
     const gn = gesloNapaka(geslo); if (gn) return odgovor({ napaka: gn, polje: "geslo" }, 400);
-    const pk = await preveriKodo(email, "registracija", otp);
+    const pk = await preveriKodo(email, "registracija", otp, ip);
     if (!pk.z) return odgovor({ napaka: pk.napaka }, pk.status);
     const z = pk.z;
     if (!z.povabilo_id) return odgovor({ napaka: "Koda ni več veljavna. Zahtevajte novo." }, 410);
@@ -377,7 +377,7 @@ async function obravnavaj(req: Request): Promise<Response> {
   if (dejanje === "ponastavi") {
     const email = normEmail(telo.email), otp = String(telo.koda ?? "").replace(/\D/g, ""), geslo = String(telo.geslo ?? "");
     const gn = gesloNapaka(geslo); if (gn) return odgovor({ napaka: gn, polje: "geslo" }, 400);
-    const pk = await preveriKodo(email, "geslo", otp);
+    const pk = await preveriKodo(email, "geslo", otp, ip);
     if (!pk.z) return odgovor({ napaka: pk.napaka }, pk.status);
     const { data: u, error } = await admin.rpc("reg_uporabnik", { p_email: email });
     if (error) throw error;

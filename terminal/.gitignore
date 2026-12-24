@@ -3,5 +3,6 @@ kljuci.json
 kljuci-pi.json
 terminal.json
 stemplj_vrsta.jsonl
+stemplj_zavrnjeni.jsonl
 __pycache__/
 vpisane_kartice.csv

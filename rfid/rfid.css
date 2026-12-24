@@ -7,13 +7,12 @@ html.rfa,html.rfa body{background:var(--bg);}
 /* ── izbira osebe in prijava (enako kot prijava portala, brez slike) ── */
 .rfa .auth-main{grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr);padding:24px 20px 40px;}
 .rfa .auth-slot{max-width:420px;}
-.rfa #auth .profile-picker{max-width:none;padding-bottom:40px;}
+.rfa #auth .profile-picker{position:relative;max-width:none;padding-bottom:64px;}
 .rfa #auth .profile-picker h1{font-family:var(--sans);font-size:clamp(1.9rem,6vw,2.4rem);font-weight:500;letter-spacing:-.03em;line-height:1.1;color:var(--ink);margin:0 0 28px;}
 .rfa .pp-grid{gap:12px;}
 .rfa .pp-tile-wrap{width:calc((100% - 24px) / 3);min-width:96px;}
 .rfa .pp-add .pp-av{background:var(--green-m);color:var(--ink);font-size:1.6rem;font-weight:400;}
-.rfa .pp-tile-x{opacity:1;box-shadow:none;}
-.rfa #osebeMsg{position:absolute;left:0;right:0;bottom:0;margin:0;text-align:center;}
+.rfa #osebeMsg{position:absolute;left:0;right:0;bottom:0;margin:0;text-align:center;}   /* prostor je vedno rezerviran: kartice se ne premaknejo */
 
 /* ── PIN ── */
 .rfa-pin{position:fixed;inset:0;z-index:1500;display:flex;align-items:center;justify-content:center;padding:calc(20px + env(safe-area-inset-top)) 20px calc(20px + env(safe-area-inset-bottom));
@@ -27,9 +26,9 @@ html.rfa,html.rfa body{background:var(--bg);}
 .rfa-pin-pike i.on{background:var(--ink);}
 .rfa-pin-pike.narobe{animation:rfaTresi .36s ease;}
 @keyframes rfaTresi{20%,60%{transform:translateX(-8px)}40%,80%{transform:translateX(8px)}}
-.rfa-pin-msg{min-height:1.4em;margin:0;font-size:var(--fs-14);color:var(--mid);text-align:center;}
+.rfa-pin-msg{min-height:1.5em;margin:0;font-size:var(--fs-14);font-weight:500;line-height:1.5;color:var(--st-bad-ink);text-align:center;}
 .rfa-pin-tipke{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;width:100%;margin-top:6px;}
-.rfa-pin-tipke button{appearance:none;-webkit-appearance:none;height:64px;border:1px solid var(--line);border-radius:var(--r-md);background:var(--surface);color:var(--ink);
+.rfa-pin-tipke button{appearance:none;-webkit-appearance:none;display:grid;place-items:center;height:64px;padding:0;border:1px solid var(--line);border-radius:var(--r-md);background:var(--surface);color:var(--ink);
   font:inherit;font-size:1.5rem;font-weight:500;font-variant-numeric:tabular-nums;cursor:pointer;touch-action:manipulation;transition:background-color .12s ease,transform .06s ease;}
 .rfa-pin-tipke button:active{background:var(--green-m);transform:scale(.97);}
 .rfa-pin-tipke button.tiho{border-color:transparent;background:none;font-size:var(--fs-15);color:var(--mid);}
@@ -44,6 +43,16 @@ html.rfa,html.rfa body{background:var(--bg);}
 .rfa-jaz-ime{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
 .rfa-main{max-width:720px;margin:0 auto;padding:18px calc(16px + env(safe-area-inset-right)) calc(28px + env(safe-area-inset-bottom)) calc(16px + env(safe-area-inset-left));}
 .rfa .rf-nacini{max-width:none;}
+/* ročna naprava: cilji za prst vsaj 44 px, potrditev 52 px (v portalu so isti gumbi 30 in 36 px, za miško) */
+.rfa .rf-nacini .pris-tab{height:44px;font-size:var(--fs-15);}
+.rfa .rf-moc .pris-tab{height:44px;font-size:var(--fs-14);}
+.rfa .rf-akc.u-acts:not(.a-ikone):not(.nl-akc) button{height:52px;min-height:52px;font-size:var(--fs-16);}
+/* potrditev je vedno na istem mestu ob spodnjem robu, čez vso širino */
+.rfa .rf-akc.u-acts{position:fixed;left:0;right:0;bottom:0;margin:0;border:0;border-top:1px solid var(--line);border-radius:0;background:var(--bg);-webkit-backdrop-filter:none;backdrop-filter:none;
+  padding:10px max(16px,calc((100vw - 720px) / 2 + 16px)) calc(10px + env(safe-area-inset-bottom));}
+.rfa-main:has(.rf-akc){padding-bottom:calc(96px + env(safe-area-inset-bottom));}
+.rfa :is(.rf-str-h,.rf-vr) .cgrp-btn{height:44px;min-height:44px;padding:0 16px;font-size:var(--fs-14);}
+.rfa .pp-tile-x{width:40px;height:40px;top:-4px;right:-4px;border:0;background:none;box-shadow:none;opacity:1;}   /* v kotu kartice */
 .rfa .dk-meni{position:fixed;}
 .rfa .dk-meni button{min-height:44px;font-size:var(--fs-15);}
 
@@ -54,11 +63,9 @@ html.rfa,html.rfa body{background:var(--bg);}
 .rfa .rf-cit-cip:active{background:var(--green-m);}
 .rfa .rf-cit-t{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-variant-numeric:tabular-nums;}
 .rfa .rf-cit-chev{flex:0 0 auto;width:16px;height:16px;color:var(--mid);}
-.rfa .rf-cit-pika{flex:0 0 auto;width:8px;height:8px;border-radius:50%;background:var(--mid);}
-.rfa .rf-cit[data-st="pripravljen"] .rf-cit-pika,.rfa .rf-cit-pika[data-st="pripravljen"]{background:var(--st-ok);}
-.rfa .rf-cit[data-st="bere"] .rf-cit-pika,.rfa .rf-cit-pika[data-st="bere"]{background:var(--st-ok);animation:rfBere 1.1s ease-out infinite;}
-.rfa .rf-cit[data-st="napaka"] .rf-cit-pika,.rfa .rf-cit-pika[data-st="napaka"]{background:var(--st-warn);}
-.rfa .rf-cit[data-st="odpiram"] .rf-cit-pika,.rfa .rf-cit-pika[data-st="odpiram"]{animation:nalagaPulz .7s ease-in-out infinite alternate;}
+.rfa .rf-cit-nap{color:var(--st-warn-ink);}
+.rfa .rf-cit-nap::before{content:none;}
+.rfa .rf-cit-ni{flex:0 0 auto;font-size:var(--fs-13);font-weight:400;color:var(--st-warn-ink);}
 .rfa .rf-cit-okno{max-width:400px;}
 .rfa .rf-cit-sez{display:flex;flex-direction:column;gap:8px;margin:8px 0 14px;}
 .rfa .rf-cit-moz{appearance:none;-webkit-appearance:none;display:flex;align-items:center;justify-content:space-between;gap:12px;width:100%;min-height:52px;margin:0;padding:0 16px;border:1px solid var(--line);border-radius:var(--r-md);
@@ -87,13 +94,11 @@ html.rfa,html.rfa body{background:var(--bg);}
 .rfa-ozn{display:grid;grid-template-columns:1fr 1fr;gap:10px;}
 .rfa-ozn .cgrp-btn{width:100%;justify-content:center;height:var(--ctrl-h,44px);font-size:var(--fs-15);}
 .rfa-ozn .cgrp-btn.on{background:var(--ink);border-color:var(--ink);color:var(--bg);}
-.rfa-kos-stanje{display:inline-flex;align-items:center;gap:8px;font-size:var(--fs-14);font-weight:500;}
-.rfa-kos-stanje::before{content:"";width:8px;height:8px;border-radius:50%;background:var(--st-ok);}
-.rfa-kos-stanje.opoz{color:var(--st-warn);}
-.rfa-kos-stanje.opoz::before{background:var(--st-warn);}
+.rfa-kos-stanje{font-size:var(--fs-14);font-weight:500;}
+.rfa-kos-stanje.opoz{color:var(--st-warn-ink);}
 .rfa-kos-stanje.tiho{color:var(--mid);}
-.rfa-kos-stanje.tiho::before{background:var(--mid);}
-.rfa-prazno{padding:28px 22px;text-align:center;}
+.rfa-prazno{display:flex;flex-direction:column;align-items:center;gap:16px;padding:28px 22px;text-align:center;}
+.rfa-prazno .cgrp-btn{height:44px;min-height:44px;padding:0 24px;font-size:var(--fs-15);}
 .rfa-prazno h3{margin:0;font-size:var(--fs-16);font-weight:500;color:var(--mid);}
 .rfa-vec{margin-top:4px;}
 @media(max-width:560px){.rfa-kos{padding:16px;}}

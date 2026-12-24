@@ -5,8 +5,8 @@
 //  token_hash), ki jo odjemalec unovči z verifyOtp. Neodvisno od localStorage.
 //
 //  Deploy:
-//    supabase functions deploy webauthn --no-verify-jwt
-//    (RLS/tabele: najprej poženi 47_webauthn.sql)
+//    supabase functions deploy webauthn
+//  Tabel webauthn_* brskalnik ne bere in ne piše; stanje in odstranitev gresta prek te funkcije.
 //  Okoljske spremenljivke (samodejno na voljo v Edge Functions):
 //    SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, SUPABASE_ANON_KEY
 // ════════════════════════════════════════════════════════════════════════
@@ -36,6 +36,15 @@ const CORS = {
 };
 function json(body: unknown, status = 200) {
   return new Response(JSON.stringify(body), { status, headers: { ...CORS, "Content-Type": "application/json" } });
+}
+// Izziv velja enkrat in 5 minut: prebere se z izbrisom, zato ga dva odgovora ne moreta porabiti.
+async function porabiIzziv(handle: unknown, purpose: string) {
+  const { data } = await admin.from("webauthn_challenges").delete().eq("handle", String(handle || "")).select("*").maybeSingle();
+  if (!data || data.purpose !== purpose || new Date(data.expires_at).getTime() < Date.now()) return null;
+  return data;
+}
+async function pocistiIzzive() {
+  await admin.from("webauthn_challenges").delete().lt("expires_at", new Date().toISOString());
 }
 function rndHandle() { return crypto.randomUUID().replace(/-/g, "") + crypto.randomUUID().replace(/-/g, ""); }
 
@@ -67,6 +76,7 @@ Deno.serve(async (req) => {
         authenticatorSelection: { residentKey: "required", userVerification: "required" },
       });
       const handle = rndHandle();
+      await pocistiIzzive();
       await admin.from("webauthn_challenges").insert({ handle, user_id: user.id, challenge: opts.challenge, purpose: "register" });
       return json({ options: opts, handle });
     }
@@ -75,16 +85,17 @@ Deno.serve(async (req) => {
       const user = await userFromReq(req);
       if (!user) return json({ error: "Ni prijave." }, 401);
       const { handle, response, label } = body;
-      const { data: ch } = await admin.from("webauthn_challenges").select("*").eq("handle", handle).maybeSingle();
-      if (!ch || ch.user_id !== user.id || ch.purpose !== "register") return json({ error: "Neveljaven izziv." }, 400);
+      const ch = await porabiIzziv(handle, "register");
+      if (!ch || ch.user_id !== user.id) return json({ error: "Neveljaven izziv." }, 400);
       const ver = await verifyRegistrationResponse({
         response, expectedChallenge: ch.challenge, expectedOrigin: ORIGIN, expectedRPID: RP_ID, requireUserVerification: true,
       });
-      await admin.from("webauthn_challenges").delete().eq("handle", handle);
       if (!ver.verified || !ver.registrationInfo) return json({ error: "Registracija ni uspela." }, 400);
       const info = ver.registrationInfo;
-      await admin.from("webauthn_credentials").upsert({
-        credential_id: isoBase64URL.fromBuffer(info.credentialID),
+      const credentialId = isoBase64URL.fromBuffer(info.credentialID);
+      // insert, ne upsert: ključ drugega računa se ne sme prepisati
+      const { error: nVpis } = await admin.from("webauthn_credentials").insert({
+        credential_id: credentialId,
         user_id: user.id,
         public_key: isoBase64URL.fromBuffer(info.credentialPublicKey),
         counter: info.counter,
@@ -92,7 +103,29 @@ Deno.serve(async (req) => {
         device_label: label || null,
         last_used_at: new Date().toISOString(),
       });
-      return json({ ok: true });
+      if (nVpis) {
+        const zaseden = String(nVpis.code) === "23505";
+        return json({ error: zaseden ? "Ta naprava je že prijavljena." : "Registracija ni uspela." }, zaseden ? 409 : 500);
+      }
+      return json({ ok: true, id: credentialId });
+    }
+
+    // ── STANJE IN ODSTRANITEV (oseba je prijavljena) ─────────────────────
+    // Brez id-ja (naprava, vpisana pred to različico) velja za vse ključe računa.
+    if (mode === "stanje" || mode === "odstrani") {
+      const user = await userFromReq(req);
+      if (!user) return json({ error: "Ni prijave." }, 401);
+      const id = String(body.id || "");
+      if (mode === "odstrani") {
+        let q = admin.from("webauthn_credentials").delete().eq("user_id", user.id);
+        if (id) q = q.eq("credential_id", id);
+        const { error } = await q;
+        if (error) return json({ error: "Odstranitev ni uspela." }, 500);
+      }
+      const { data, error } = await admin.from("webauthn_credentials").select("credential_id").eq("user_id", user.id);
+      if (error) return json({ error: "Stanja ni bilo mogoče prebrati." }, 500);
+      const vsi = (data || []).map((c: any) => c.credential_id);
+      return json({ ok: true, kljucev: vsi.length, ta: id ? vsi.includes(id) : vsi.length > 0 });
     }
 
     // ── PRIJAVA (oseba NI prijavljena) ───────────────────────────────────
@@ -115,16 +148,17 @@ Deno.serve(async (req) => {
       }
       const opts = await generateAuthenticationOptions({ rpID: RP_ID, userVerification: "required", allowCredentials });
       const handle = rndHandle();
+      await pocistiIzzive();
       await admin.from("webauthn_challenges").insert({ handle, user_id: ubID, challenge: opts.challenge, purpose: "auth" });
       return json({ options: opts, handle });
     }
 
     if (mode === "auth-finish") {
       const { handle, response } = body;
-      const { data: ch } = await admin.from("webauthn_challenges").select("*").eq("handle", handle).maybeSingle();
-      if (!ch || ch.purpose !== "auth") return json({ error: "Neveljaven izziv." }, 400);
-      const { data: cred } = await admin.from("webauthn_credentials").select("*").eq("credential_id", response.id).maybeSingle();
-      if (!cred) { await admin.from("webauthn_challenges").delete().eq("handle", handle); return json({ error: "Passkey ni znan." }, 400); }
+      const ch = await porabiIzziv(handle, "auth");
+      if (!ch) return json({ error: "Neveljaven izziv." }, 400);
+      const { data: cred } = await admin.from("webauthn_credentials").select("*").eq("credential_id", String(response?.id || "")).maybeSingle();
+      if (!cred) return json({ error: "Passkey ni znan." }, 400);
       const ver = await verifyAuthenticationResponse({
         response, expectedChallenge: ch.challenge, expectedOrigin: ORIGIN, expectedRPID: RP_ID, requireUserVerification: true,
         authenticator: {
@@ -133,8 +167,9 @@ Deno.serve(async (req) => {
           counter: Number(cred.counter) || 0,
         },
       });
-      await admin.from("webauthn_challenges").delete().eq("handle", handle);
       if (!ver.verified) return json({ error: "Podpis ni veljaven." }, 400);
+      const { data: prof } = await admin.from("profiles").select("active").eq("id", cred.user_id).maybeSingle();
+      if (prof && prof.active === false) return json({ error: "Račun je izklopljen." }, 403);
       await admin.from("webauthn_credentials").update({ counter: ver.authenticationInfo.newCounter, last_used_at: new Date().toISOString() }).eq("credential_id", cred.credential_id);
       // Izdaj sejo: pridobi e-naslov uporabnika in ustvari magiclink token_hash.
       const { data: u } = await admin.auth.admin.getUserById(cred.user_id);

@@ -60,6 +60,7 @@ LCD_COLS = 16
 LCD_ROWS = 2
 
 QUEUE_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "stemplj_vrsta.jsonl")
+ZAVRNJENI_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "stemplj_zavrnjeni.jsonl")
 FLUSH_INTERVAL = 20        # s — kako pogosto v mirovanju praznimo vrsto
 PRIKAZ = 4.0               # s — kako dolgo ostane rezultat na zaslonu
 POCAKAJ = 60               # s — najmanjši razmik med žigoma iste kartice (= COOLDOWN_SEK v punch)
@@ -281,11 +282,24 @@ def shrani_vrsto(vrsta):
         print("Napaka pri shranjevanju vrste:", e)
 
 
+def zapisi_zavrnjen(o, ts, napaka):
+    """Žig iz vrste, ki ga strežnik ni sprejel (npr. kartica ni več vpisana): ostane zapisan, da se ure vpišejo ročno."""
+    print("Zavrnjen žig iz vrste: %s (%s)" % (ts, napaka), flush=True)
+    try:
+        with open(ZAVRNJENI_FILE, "a", encoding="utf-8") as f:
+            f.write(json.dumps({"ts": ts, "card_token": o["card_token"], "napaka": napaka}, ensure_ascii=False) + "\n")
+            f.flush()
+            os.fsync(f.fileno())
+    except Exception as e:
+        print("Napaka pri zapisu zavrnjenega žiga:", e)
+
+
 def izprazni_vrsto(vrsta, secret):
     """
     Pošlje najstarejše najprej. Ob prvi mrežni napaki se ustavi in ostanek pusti.
     Nonce se prenese nespremenjen, zato strežnik ponoven poskus prepozna kot
-    podvojen in ur ne šteje dvakrat.
+    podvojen in ur ne šteje dvakrat. Napačna skrivnost ali izklopljen terminal
+    ni krivda žiga: vrsta počaka, da se nastavitev popravi.
     """
     while vrsta:
         o = vrsta[0]
@@ -293,8 +307,11 @@ def izprazni_vrsto(vrsta, secret):
         if not pripravljen:
             break                      # ura še ni usklajena — pošljemo, ko bo
         odgovor = posli(o["card_token"], secret, ts=ts, nonce=o["nonce"])
-        if odgovor is None:
-            break                      # še vedno brez mreže
+        napaka = odgovor.get("error") if isinstance(odgovor, dict) and not odgovor.get("ok") else None
+        if odgovor is None or napaka in ("bad_hmac", "unknown_terminal"):
+            break                      # še vedno brez mreže ali terminal ni pravilno vpisan
+        if napaka and napaka not in ("duplicate", "too_soon"):
+            zapisi_zavrnjen(o, ts, napaka)
         vrsta.pop(0)                   # strežnik je odgovoril (tudi z napako) → ne ponavljamo
         shrani_vrsto(vrsta)
     return len(vrsta)
@@ -309,7 +326,7 @@ def podpis(secret, terminal, card_token, nonce, ts):
 
 
 def posli(card_token, secret, ts=None, nonce=None):
-    """Vrne odgovor strežnika kot slovar, ali None, če ni povezave."""
+    """Vrne odgovor strežnika kot slovar, ali None, če žig ni bil obdelan (ni povezave, strežnik v okvari)."""
     nonce = nonce or secrets.token_hex(16)
     telo = {
         "terminal_id": TERMINAL_SLUG,
@@ -330,6 +347,10 @@ def posli(card_token, secret, ts=None, nonce=None):
         with urllib.request.urlopen(zahteva, timeout=10) as r:
             return json.loads(r.read().decode("utf-8"))
     except urllib.error.HTTPError as e:
+        # Le 400 je dokončen odgovor funkcije (nepopoln zahtevek). Vse drugo (401, 404, 429, 5xx) pomeni, da žig
+        # ni bil zapisan: ostane v vrsti in se pošlje, ko strežnik spet dela.
+        if e.code != 400:
+            return None
         try:
             return json.loads(e.read().decode("utf-8"))
         except Exception:
@@ -518,8 +539,9 @@ def main():
         if vrsta:                      # star zaostanek najprej, da ostane zaporedje pravilno
             izprazni_vrsto(vrsta, secret)
 
-        # Z mrežo brez našega časa — strežnikov je vedno pravi (glej URA).
-        odgovor = posli(zeton, secret, nonce=nonce)
+        # Z mrežo brez našega časa — strežnikov je vedno pravi (glej URA). Dokler v vrsti čaka starejši žig,
+        # gre za njim v vrsto tudi ta: prehitel bi ga in strežnik bi zamenjal prihod in odhod.
+        odgovor = None if vrsta else posli(zeton, secret, nonce=nonce)
         zabelezeno = False
         if odgovor is None:
             vrsta.append({"card_token": zeton, "ts": ts, "nonce": nonce,

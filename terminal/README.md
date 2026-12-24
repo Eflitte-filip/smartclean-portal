@@ -228,8 +228,9 @@ RTC (uradna, ~5 €) je ura prava že ob vklopu.
 ## Brez povezave
 
 Žig se shrani v `stemplj_vrsta.jsonl` **s časom prislona** in se pošlje, ko je
-mreža spet na voljo. Zapis je atomaren (temp + rename + fsync), zato preživi
-izpad elektrike sredi pisanja.
+mreža spet na voljo. Enako ob okvari strežnika. Dokler v vrsti kaj čaka, gredo
+za tem tudi novi žigi, da ostane zaporedje pravo. Zapis je atomaren (temp +
+rename + fsync), zato preživi izpad elektrike sredi pisanja.
 
 Čas je **del podpisa HMAC**, zato ga strežnik sprejme kot verodostojnega —
 brez skrivnosti terminala ga ni mogoče ponarediti. Sprejme ga do 14 dni nazaj
@@ -237,6 +238,10 @@ in največ 5 minut v prihodnost.
 
 `nonce` gre skozi vrsto nespremenjen: če je zahteva prišla skozi, odgovor pa se
 je izgubil, strežnik drugi poskus prepozna kot podvojen in ur ne šteje dvakrat.
+
+Če strežnik žiga iz vrste ne more pripisati (kartica medtem ni več vpisana), se
+zapiše v `stemplj_zavrnjeni.jsonl`, skrbniki pa dobijo obvestilo v portalu in
+ure vpišejo ročno. Ob napačni skrivnosti terminala vrsta počaka.
 
 ---
 

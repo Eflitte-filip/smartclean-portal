@@ -25,7 +25,7 @@ import sys
 import tempfile
 import zipfile
 
-VERZIJA = "11.13"
+VERZIJA = "11.14"
 
 KOREN = pathlib.Path(__file__).resolve().parent.parent
 IZVOR = KOREN / "aplikacija"
@@ -106,10 +106,26 @@ def pisave_css():
     return "".join(deli)
 
 
+def svila():
+    """Naslovnica prijave (valovanje svile, WebGL) je v portalu in aplikaciji ista koda."""
+    pj = (KOREN / "portal.js").read_text(encoding="utf-8")
+    zac, kon = "  // ── Prijava: naslovnica je svila", "  // ── Različica v meniju"
+    if pj.count(zac) != 1 or pj.find(kon, pj.index(zac)) < 0:
+        sys.exit("portal.js: ne najdem kode naslovnice (svila)")
+    koda = pj[pj.index(zac):pj.index(kon, pj.index(zac))]
+    star = "$('auth').style.display === 'none'"
+    if koda.count(star) != 1:
+        sys.exit("portal.js: koda naslovnice je drugačna, preveri svila() v zgradi.py")
+    return koda.replace(star, "!cv.getClientRects().length").rstrip() + "\n"
+
+
 def zgradi_splet():
     predloga = (IZVOR / "app.html").read_text(encoding="utf-8")
     css = (IZVOR / "app.css").read_text(encoding="utf-8")
     js = (IZVOR / "app.js").read_text(encoding="utf-8")
+    if js.count("/*{{SVILA}}*/") != 1:
+        sys.exit("app.js: manjka mesto za naslovnico /*{{SVILA}}*/")
+    js = js.replace("/*{{SVILA}}*/", svila())
     if "</script" in js.lower():
         sys.exit("app.js ne sme vsebovati '</script' (zaprl bi vgrajeni skript)")
     pis = pisave_css()
@@ -142,6 +158,8 @@ def zgradi_splet():
             ],
         }
         (cilj / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        if mapa == "tablica":   # aplikacija na tablici po njej ugotovi, da je na voljo nova različica
+            (cilj / "verzija.json").write_text(json.dumps({"v": VERZIJA}) + "\n", encoding="utf-8")
         if mapa == "tablica":   # ista ikona kot mobile (svetla SC — aplikacija; portal ima temno)
             for ik in IKONE_APP:
                 shutil.copyfile(KOREN / "mobile" / ik, cilj / ik)
