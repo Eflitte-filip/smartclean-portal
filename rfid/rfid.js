@@ -565,7 +565,7 @@
      (lahko več strank), aplikacija razvrsti po strankah, Potrdi pri oddaji vsaki ustvari spremni list.
      Označi: stranka + artikel + novi čipi. Poišči: skeniran kos (stranka, artikel, pranja, zgodovina). */
   var RF = { nacin: 'oddaja', idx: {}, vprasan: {}, sken: [], skenSet: {}, kljuc: null, org: null, art: '', arts: {}, rezultat: null, most: null, najdeni: null, gen: 0,
-    odlozeni: [], izlocene: {}, vkl: { prest: false, drugje: false }, isciGen: 0, isciNapake: 0, vrsta: [], oznacujem: false, potrjujem: false };
+    odlozeni: [], od: {}, izlocene: {}, vkl: { prest: false, drugje: false }, isciGen: 0, isciNapake: 0, vrsta: [], oznacujem: false, potrjujem: false };
   (function () {
     var n = LS.beri('sc-rfa-nacin', 'oddaja'); if (['oddaja', 'prevzem', 'oznaci', 'poisci'].indexOf(n) >= 0) RF.nacin = n;
     // stranka in artikel za Označi veljata 8 ur (naslednji dan ali druga oseba začne brez)
@@ -619,7 +619,7 @@
   function rfBliza() { return RF.nacin === 'oznaci' || RF.nacin === 'poisci'; }
 
   // čipi → kosi (vse stranke; isti EPC je lahko pri več strankah), po 150 na zahtevo
-  var _rfIsciT = null, _rfIscem = null;
+  var _rfIsciT = null, _rfIsciOd = 0, _rfIscem = null;
   function rfIsci(takoj) {
     clearTimeout(_rfIsciT);
     var izvedi = function () {
@@ -636,15 +636,16 @@
         function (e) { clearTimeout(rok); _rfIscem = null; throw e; });
       return _rfIscem;
     };
-    if (takoj) return izvedi();
-    _rfIsciT = setTimeout(function () { izvedi().catch(rfIsciNapaka); }, 300);
+    if (takoj) { _rfIsciOd = 0; return izvedi(); }
+    var zdaj = Date.now(); if (!_rfIsciOd) _rfIsciOd = zdaj;
+    _rfIsciT = setTimeout(function () { _rfIsciOd = 0; izvedi().catch(rfIsciNapaka); }, Math.max(0, Math.min(300, _rfIsciOd + 700 - zdaj)));   // med neprekinjenim branjem najkasneje po 0,7 s
     return null;
   }
   // čipov ni bilo mogoče preveriti: sporoči (enkrat) in poskusi znova, dokler kaj čaka
   function rfIsciNapaka(e, vedno) {
     if (e && e.code === '42501') { rfBrezDostopa(); return; }
     if (!RF.isciNapake || vedno) toast(jeOmrezna(e) || (e && e.name === 'AbortError') ? 'Ni povezave z internetom.' : 'Čipov ni bilo mogoče preveriti.');
-    RF.isciNapake++;
+    RF.isciNapake++; rfOsvezi();
     clearTimeout(_rfIsciT);
     _rfIsciT = setTimeout(function () { if (RF.sken.some(function (x) { return !rfZnan(x); })) izvedi2(); }, Math.min(30000, 2000 * Math.pow(2, RF.isciNapake - 1)));
   }
@@ -652,6 +653,16 @@
   // znova vprašaj bazo; stari podatki ostanejo do novih (brez utripanja med osvežitvijo) — vse: pozabi tudi te
   function rfPozabi(epcs, vse) { RF.isciGen++; epcs.forEach(function (e) { delete RF.vprasan[e]; if (vse) delete RF.idx[e]; }); }
   function rfZnan(e) { return !!(RF.vprasan[e] || RF.idx[e]); }
+  // koliko prebranih čipov že dlje časa čaka na bazo (slaba povezava); kar je pravkar prebrano, se ne pokaže
+  var _rfCakaT = null;
+  function rfCakajo() {
+    var zdaj = Date.now(), n = 0, naj = 0;
+    RF.sken.forEach(function (e) { if (rfZnan(e)) return; n++; var o = RF.od[e] || 1; if (!naj || o < naj) naj = o; });
+    clearTimeout(_rfCakaT);
+    if (!n) return 0;
+    if (zdaj - naj >= 1500) return n;
+    _rfCakaT = setTimeout(rfOsvezi, 1520 - (zdaj - naj)); return 0;
+  }
   async function rfArtikli(org, sveze) {
     if (RF.arts[org] && !sveze) return RF.arts[org];
     var r = await zRokom(sb.rpc('rfid_artikli', { p_org: org }));
@@ -667,13 +678,13 @@
     }).join('');
     t.querySelectorAll('[data-nacin]').forEach(function (b) { b.addEventListener('click', function () { rfNacin(b.dataset.nacin); }); });
   }
-  function rfNacin(n) {
+  function rfNacin(n, odlozeno) {
     if (n === RF.nacin || RF.potrjujem || RF.oznacujem) return;   // med klicem ostane isti način (skeniranje in ključ)
     // v Označi gredo le neoznačeni čipi: že označen kos bi se sicer potiho prestavil na drug artikel. Cel voziček počaka
     // in se ob vrnitvi v Oddajo ali Prevzem pokaže z na novo označenimi kosi (prej ga je bilo treba skenirati še enkrat)
     var vrnjeni = false;
     if (n === 'oznaci' && RF.sken.length) {
-      if (RF.nacin === 'oddaja' || RF.nacin === 'prevzem') RF.odlozeni = RF.sken.slice();
+      if (!odlozeno) RF.odlozeni = RF.sken.slice();
       RF.sken = RF.sken.filter(function (e) { return rfZnan(e) && !rfZivi(e).length; });
     } else if (n !== 'oznaci' && RF.odlozeni.length) {
       var bili = {}; RF.odlozeni.forEach(function (e) { bili[e] = 1; });
@@ -692,9 +703,10 @@
   function rfRisi() {
     var t = $('rfTelo'); if (!t) return;
     rfNfcPoisci();
-    if (RF.rezultat) { rfRisiRezultat(t); return; }
-    if (RF.nacin === 'poisci') { rfRisiPoisci(t); return; }
-    rfRisiSken(t);
+    if (RF.rezultat) rfRisiRezultat(t);
+    else if (RF.nacin === 'poisci') rfRisiPoisci(t);
+    else rfRisiSken(t);
+    var m = t.closest('.rfa-main'); if (m) m.classList.toggle('z-akc', !!$('rfAkc'));   // prostor za spodnjo vrstico
   }
 
   // ── skeniranje ──
@@ -770,7 +782,7 @@
     if (RF.nacin === 'poisci') { rfPoisci(epci); return; }
     if (RF.nacin === 'oznaci' && !RF.org) { rfBrezStranke(); return; }
     var novih = 0;
-    epci.forEach(function (epc) { if (RF.skenSet[epc]) return; RF.skenSet[epc] = 1; RF.sken.push(epc); delete RF.vprasan[epc]; novih++; });   // podatek iz prejšnjega skeniranja je lahko star
+    epci.forEach(function (epc) { if (RF.skenSet[epc]) return; RF.skenSet[epc] = 1; RF.sken.push(epc); RF.od[epc] = Date.now(); delete RF.vprasan[epc]; novih++; });   // podatek iz prejšnjega skeniranja je lahko star
     rfBeriZiv(novih);
     if (!novih) { if (!_rfIscem && RF.sken.some(function (e) { return !rfZnan(e); })) rfIsci(); return 0; }
     if (!RF.potrjujem) RF.kljuc = null;   // drugačno skeniranje = nov ključ potrditve; med klicem ostane (ponovitev po izpadu ne sme dobiti novega)
@@ -853,6 +865,7 @@
         (gumb || '') + '<b>' + stevilo(n) + '</b></div>';
     };
     var zaseden = RF.potrjujem || RF.oznacujem, dis = zaseden ? ' disabled' : '';
+    var caka = rfCakajo(), vrCaka = caka ? vr('Preverjam', caka, 'tiho', RF.isciNapake ? 'ni povezave' : '') : '';
     var pocisti = '<button type="button" data-rf="pocisti"' + (RF.sken.length && !zaseden ? '' : ' disabled') + '>Počisti</button>';
     if (RF.nacin === 'oznaci') {
       var novi = 0, enaki = 0, prest = {}, znova = 0, drugje = {};
@@ -873,6 +886,7 @@
       Object.keys(prest).forEach(function (i, ix) { vrst.push(vr('Drug artikel', prest[i], RF.vkl.prest ? '' : 'opoz', i + ' → ' + cilj, ix ? '' : vklGumb('prest'))); });
       Object.keys(drugje).forEach(function (s, ix) { vrst.push(vr('Pri drugi stranki', drugje[s], RF.vkl.drugje ? '' : 'opoz', s + ' → ' + ta, ix ? '' : vklGumb('drugje'))); });
       if (enaki) vrst.push(vr('Že označeni', enaki, 'tiho'));
+      if (vrCaka) vrst.push(vrCaka);
       if (akc) akc.innerHTML = pocisti + '<button type="button" class="ur-save' + (RF.oznacujem ? ' nalaga' : '') + '" data-rf="oznaci"' + (n && !cakaO && rfArtikelZnan() && !RF.oznacujem ? '' : ' disabled') + '>' + (n ? 'Označi ' + sklonKosov(n) : 'Označi') + '</button>';
     } else {
       var r = rfRazvrsti(), odd = RF.nacin === 'oddaja';
@@ -888,6 +902,7 @@
       if (r.nezn.length) vrst.push(vr('Neoznačeni', r.nezn.length, 'opoz', '', '<button type="button" class="cgrp-btn ghost" data-rf="v-oznaci"' + dis + '>Označi</button>'));
       if (r.dvo.length) vrst.push(vr('Čip pri več strankah', r.dvo.length, 'opoz'));
       Object.keys(r.izl).forEach(function (o) { vrst.push(vr(IME[o] || 'Stranka', r.izl[o], 'tiho', 'izločeno', '<button type="button" class="cgrp-btn ghost" data-rf="vrni" data-org="' + esc(o) + '"' + dis + '>Vrni</button>')); });
+      if (vrCaka) vrst.push(vrCaka);
       var ns = r.stranke.length;
       if (akc) akc.innerHTML = pocisti + '<button type="button" class="ur-save' + (RF.potrjujem ? ' nalaga' : '') + '" data-rf="potrdi"' + (r.znanih && !r.cakam && !RF.potrjujem ? '' : ' disabled') + '>' +
         (odd ? (ns > 1 ? 'Potrdi<span class="rf-akc-dod"> · ' + sklonListov(ns) + '</span>' : 'Potrdi oddajo') : 'Potrdi prevzem') + '</button>';
@@ -1082,8 +1097,11 @@
     var rez = RF.rezultat, g = document.querySelector('[data-rf-tisk]'); if (!rez) return;
     var ids = rez.listi.map(function (l) { return l.note; }).filter(Boolean);
     if (!ids.length || (g && g.disabled)) return;
-    rez.tisk = 'tiskam'; rfTiskStanje();
-    rfNatisni(ids, g).then(function (izid) { rez.tisk = izid; rfTiskStanje(); });
+    var prej = rez.tisk; rez.tisk = 'tiskam'; rfTiskStanje();
+    rfNatisni(ids, g).then(function (izid) {
+      rez.tisk = izid || prej; rfTiskStanje();
+      if (izid === 'neznano' && RF.rezultat !== rez) toast('Tiskalnik ni potrdil tiska · ' + rez.listi.map(function (l) { return l.stevilka; }).join(', '));   // na zaslonu je že naslednji voziček
+    });
   }
   function rfTiskStanje() {
     var st = document.querySelector('[data-rf-tisk-st]'), g = document.querySelector('[data-rf-tisk] span'), t = RF.rezultat && RF.rezultat.tisk; if (!st) return;
@@ -1101,9 +1119,10 @@
   }
   function rfVOznaci(epc) {
     if (RF.potrjujem || RF.oznacujem) return;
+    RF.odlozeni = RF.sken.slice();   // voziček počaka; ta čip gre v označevanje, v voziček pa le, če je že bil v njem
     if (!RF.skenSet[epc]) { RF.skenSet[epc] = 1; RF.sken.push(epc); }
     RF.idx[epc] = []; delete RF.vprasan[epc];
-    rfNacin('oznaci'); rfIsci();
+    rfNacin('oznaci', true); rfIsci();
   }
   // madež / ponovno pranje: en kos naenkrat; sprememba je dogodek v zgodovini (rfid_oznaka)
   async function rfOznaka(b) {
@@ -1274,9 +1293,10 @@
     if (rfTiskNaVoljo()) toast('Tiskam …');
     rfNatisni(listi.map(function (l) { return l.note; }), null).then(function (i) { if (i === 'natisnjeno') toast('Poslano na tiskalnik'); else if (i === 'neznano') toast('Tiskalnik ni potrdil tiska'); });
   }
-  var _tiskamDo = 0;
+  var _tiskamDo = 0, _tiskamKaj = '';
   async function rfNatisni(ids, gumb) {
-    if (!ids.length || Date.now() < _tiskamDo) return;   // dvojni dotik ne pošlje dvakrat
+    var kaj = ids.slice().sort().join();
+    if (!ids.length || (kaj === _tiskamKaj && Date.now() < _tiskamDo)) return;   // dvojni dotik istih listov ne pošlje dvakrat; drugi voziček gre takoj
     if (gumb) { gumb.disabled = true; gumb.classList.add('nalaga'); }
     try {
       var r = await zRokom(sb.rpc('rfid_tisk', { p_notes: ids }));
@@ -1284,7 +1304,7 @@
       var listi = Array.isArray(r.data) ? r.data : [];
       if (!listi.length) { toast('Spremnih listov ni bilo mogoče naložiti.'); return; }
       var naslov = listi.length === 1 ? 'Spremni list ' + listi[0].number : sklonListov(listi.length);
-      _tiskamDo = Date.now() + 3500;
+      _tiskamKaj = kaj; _tiskamDo = Date.now() + 3500;
       var izid = await rfTiskNaravnost(listi, naslov);
       if (izid && izid.ok) return 'natisnjeno';
       if (izid && izid.napaka === 'neznano') return 'neznano';   // dokument je tiskalnik najbrž dobil, ni pa odgovoril: okno Androida bi ga natisnilo še enkrat
@@ -1737,7 +1757,7 @@
   /* ══════════ NOVA RAZLIČICA ══════════
      C72 je lahko odprt ves dan: ko je objavljena nova različica, se aplikacija naloži znova, a le, ko miruje
      (brez skeniranja, okna, rezultata in branja) — nič se ne izgubi. */
-  var RF_VER = '5.21';   // ob objavi enako kot APP_VERZIJA v portalu (prvi »v« v spremembe.json)
+  var RF_VER = '5.22';   // ob objavi enako kot APP_VERZIJA v portalu (prvi »v« v spremembe.json)
   async function rfPreveriRazlicico() {
     try {
       var r = await _izvFetch('../spremembe.json?v=' + Date.now(), { cache: 'no-store' }); if (!r.ok) return;

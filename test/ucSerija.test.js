@@ -5,12 +5,12 @@
 const fs=require('fs'); const src=fs.readFileSync(require('path').join(__dirname,'..','portal.js'),'utf8');
 function grab(name){ const i=src.indexOf('  function '+name+'('); if(i<0) throw new Error('ni: '+name);
   let d=0,j=src.indexOf('{',i); for(let k=j;k<src.length;k++){ if(src[k]==='{')d++; else if(src[k]==='}'){d--; if(!d) return src.slice(i,k+1);} } }
-let UCEN_LISTI=[], _ucDonutMonth='2026-08';
+let UCEN_LISTI=[], _ucDonutMonth='2026-08', _ucDonutRange='mesec';
 const danes10=()=>'2026-09-20';
 const datum=d=>d?d.split('-').reverse().join('.'):'—';
 const ucMesecIme=mk=>{const m=['januar','februar','marec','april','maj','junij','julij','avgust','september','oktober','november','december'];return m[+mk.slice(5,7)-1]+' '+mk.slice(0,4);};
 Date=class extends Date{constructor(...a){if(a.length)super(...a);else super('2026-09-20T10:00:00');}};
-eval(grab('_ucK')+grab('_ucMesLab')+grab('ucSerija'));
+eval(grab('_ucK')+grab('_ucMesLab')+grab('ucDonutObdobje')+grab('ucListiMed')+grab('ucSerija'));
 
 let pass=0,fail=0;
 const t=(n,c,got)=>{ if(c){pass++;console.log('  ok   '+n);} else {fail++;console.log('  FAIL '+n+(got!==undefined?'  -> '+JSON.stringify(got):''));} };
@@ -35,6 +35,8 @@ r=ucSerija('vse');
 t('vse: nov2025..feb2026 = 4 meseci', r.rows.length===4, r.rows.map(o=>o.key));
 t('vse: prelom leta pravilen', r.rows.map(o=>o.key).join(',')==='2025-11,2025-12,2026-01,2026-02', r.rows.map(o=>o.key));
 t('vse: vsota ohranjena', r.rows.reduce((s,o)=>s+o.kg,0)===3);
+UCEN_LISTI.push({doc_date:'2027-01-05',weight_kg:9});
+t('vse: list s prihodnjim datumom ne podaljša grafa', ucSerija('vse').rows.map(o=>o.key).join(',')==='2025-11,2025-12,2026-01,2026-02', ucSerija('vse').rows.map(o=>o.key));
 t('vse: prazni podatki ne sesujejo', (UCEN_LISTI=[], ucSerija('vse').rows.length===0));
 
 // 3 meseci: tedni od ponedeljka, brez podvajanja

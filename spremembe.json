@@ -1,5 +1,24 @@
 [
  {
+  "v": "5.22",
+  "d": "2026-12-28",
+  "c": "2026-12-28T18:14:43+01:00",
+  "t": [
+   "Uporabniki in Moj račun: ime, slika, telefon, vloga in stikala se spet shranijo. Od 24. do 28. decembra se te spremembe niso shranile.",
+   "Ko stranka dobi drug cenik, artikli obdržijo težo, čipe in zgodovino. Nova teža velja za vse liste, novo ime pa za zadnje tri mesece.",
+   "Spremni listi: potrjen list v filtru Nepotrjeni ostane na mestu, da naslednji ne skoči pod prst. V oknu lista piše, kaj je popravek spremenil.",
+   "Cenik in postavke: razvrščanje s potegom dela tudi v pomaknjenem oknu in ob robu samo drsi. Dodajanje artikla ima oznake polj in napako ob polju.",
+   "Reklamacije, dostave in dokumenti: tvoj popravek ne prepiše vnosa sodelavca. Končane vožnje iz preteklih dni ostanejo, kot so bile.",
+   "Prisotnost: pozabljen odhod je viden tudi v mesecu, pri osebi in v Excelu.",
+   "Statistika šteje liste s prihodnjim datumom v pravi mesec in pravilno pokaže tudi starejša leta.",
+   "Fakture: Excel in PDF upoštevata izbrano stranko, njeno ime je tudi v imenu datoteke.",
+   "Obrazci: napaka je vedno vidna nad gumbi, Enter shrani. Ob odhodu z neshranjenimi spremembami portal vpraša tudi v Vlogah in Mojem računu.",
+   "Iskanje ima gumb za brisanje, spustni seznami so dovolj široki za cela imena, barve oseb se ob novem zaposlenem ne spremenijo.",
+   "Aplikacija za tablico 11.15: menjava osebe je hitra tudi ob slabi povezavi, nedokončan popravek lista počaka, tudi če aplikacijo zapreš.",
+   "Aplikacija za C72: voziček ostane, ko vmes označiš kos, list drugega vozička se natisne takoj, na slabi povezavi pa vidiš, koliko kosov še čaka."
+  ]
+ },
+ {
   "v": "5.21",
   "d": "2026-12-24",
   "c": "2026-12-24T16:33:08+01:00",

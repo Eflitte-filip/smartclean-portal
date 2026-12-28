@@ -421,3 +421,22 @@ html.sc-sam[data-theme="light"] #sc-vrh{background:#ffffff;}
 /* stara ikona (»black-translucent«): stran sega pod uro, ki je vedno bela → v svetli temi temen trak */
 html.sc-sam.sc-pod-uro[data-theme="light"] #sc-vrh{background:#0a0a0a;}
 @media print{#sc-vrh{display:none!important;}}
+
+/* ── starejši WebView (Chrome pod 84) presledka med elementi v vrstici ne pozna: odmiki namesto gap (razred doda app.html) ── */
+.brez-gap .scBoot-in>*+*{margin-top:20px;}
+.brez-gap .btn>svg,.brez-gap .pill-btn>svg{margin-right:8px;}
+.brez-gap .btn>span+svg,.brez-gap .pill-btn>span+svg{margin:0 0 0 8px;}
+.brez-gap .seg>*+*{margin-left:2px;}
+.brez-gap .kopije>input{margin-right:12px;}
+.brez-gap .pp-tile>*+*{margin-top:10px;}
+.brez-gap .pin-dots>*+*{margin-left:14px;}
+.brez-gap .tools>*+*,.brez-gap .uskl>*+*,.brez-gap .vnos-h>*+*,.brez-gap .vrstice li>*+*,.brez-gap .pv-dno>*+*,.brez-gap .hist-h>*+*{margin-left:16px;}
+.brez-gap .tools>*+.link-btn,.brez-gap .tools>*+.sync-btn,.brez-gap .uskl>*+.link-btn{margin-left:8px;}   /* ti segajo 8 px čez rob */
+.brez-gap .pv-moz{margin-right:-10px;margin-bottom:-10px;}
+.brez-gap .pv-moz>*{margin-right:10px;margin-bottom:10px;}
+.brez-gap .stranka-btn>*+*,.brez-gap .okno-akc>*+*,.brez-gap .sc-modal-acts>*+*,.brez-gap .kp-akc>*+*{margin-left:10px;}
+.brez-gap .polje-btn>*+*,.brez-gap .okno-h>*+*{margin-left:12px;}
+.brez-gap .art>*+*,.brez-gap .sc-toast.z-akcijo>.sc-toast-akc{margin-left:14px;}
+.brez-gap .isci>*+*{margin-left:6px;}
+.brez-gap .listi>*+*{margin-top:8px;}
+@media(max-width:900px){ .brez-gap .auth-main>*+*{margin-top:28px;} }

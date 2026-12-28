@@ -10,13 +10,13 @@ function grab(name) {
 }
 
 let _ucDonutRange = '3m', _ucDonutMonth = null, _ucSort = 'kg_desc';
-let _ucPr = { kljuc: null, fak: {}, naKg: null }, _kgVseMap = null, UCEN_LISTI = [];
+let _ucPr = { kljuc: null, fak: {}, naKg: null }, UCEN_LISTI = [];
 const ORGIME = { a: 'Zlata Ladjica', b: 'Češka Koča', c: 'Perk', d: 'Ana' };
 const danes10 = () => '2026-09-23';
 const datum = d => d.split('-').reverse().map(Number).join('. ');
 const ucMesecIme = mk => ['januar','februar','marec','april','maj','junij','julij','avgust','september','oktober','november','december'][+mk.slice(5,7)-1] + ' ' + mk.slice(0,4);
 Date = class extends Date { constructor(...a) { if (a.length) super(...a); else super('2026-09-23T10:00:00'); } };
-eval(grab('obdobje') + grab('ucPrometIma') + grab('ucDonutObdobje') + grab('ucKgObseg') + grab('ucKgMesecev') + grab('ucObdobjeLbl') + grab('ucEvidencaData'));
+eval(grab('obdobje') + grab('ucPrometIma') + grab('ucDonutObdobje') + grab('ucListiMed') + grab('ucKgObseg') + grab('ucObdobjeLbl') + grab('ucEvidencaData'));
 
 let pass = 0, fail = 0;
 const t = (n, c, got) => { if (c) { pass++; console.log('  ok   ' + n); } else { fail++; console.log('  FAIL ' + n + (got !== undefined ? '  -> ' + JSON.stringify(got) : '')); } };
@@ -28,7 +28,7 @@ UCEN_LISTI = [
   { org_id: 'b', doc_date: '2026-08-12', weight_kg: 300 },
   { org_id: 'c', doc_date: '2026-09-02', weight_kg: 35 },
 ];
-_kgVseMap = { a: 5000, b: 300, c: 35, d: 12 };
+const PREJ = [{ org_id: 'a', doc_date: '2025-12-30', weight_kg: 3140 }, { org_id: 'd', doc_date: '2026-01-08', weight_kg: 12 }];   // pred zadnjimi tremi meseci
 
 _ucDonutRange = 'mesec'; _ucDonutMonth = '2026-08';
 let d = ucEvidencaData();
@@ -37,15 +37,16 @@ t('mesec: napis obdobja', d.obLabel === 'avgust 2026', d.obLabel);
 t('mesec: ključ za izvoz', d.obKratko === '2026-08', d.obKratko);
 
 _ucDonutRange = 'vse';
+UCEN_LISTI = UCEN_LISTI.concat(PREJ, { org_id: 'b', doc_date: '2026-10-01', weight_kg: 900 });
 d = ucEvidencaData();
-t('vse: iz _kgVseMap, vse stranke', d.arr.length === 4, imena(d));
+t('vse: vse stranke, list s prihodnjim datumom ne šteje', d.arr.length === 4, imena(d));
 t('vse: skupna kilaža', d.kgSkup === 5347, d.kgSkup);
 t('vse: napis obdobja', d.obLabel === 'do 23. 9. 2026', d.obLabel);
 
 _ucDonutRange = '3m';
 d = ucEvidencaData();
 t('3m: zadnji trije meseci (jul–sep 2026)', d.arr.length === 3, imena(d));
-t('3m: napis obdobja', d.obLabel.replace(/\u00a0/g, ' ') === '1. 7. – 23. 9.', d.obLabel);
+t('3m: napis obdobja s polnima datumoma (gre na dokument)', d.obLabel === '1. 7. 2026 – 23. 9. 2026', d.obLabel);
 
 // ── €/kg pride iz istega izračuna kot lestvica »Promet po strankah« ─────────
 _ucDonutRange = 'mesec'; _ucDonutMonth = '2026-08';
@@ -74,7 +75,7 @@ _ucSort = 'ime_az'; t('stranka A–Ž (šumniki po slovensko)', imena(ucEvidenca
 _ucSort = 'ime_za'; t('stranka Ž–A', imena(ucEvidencaData()).join(',') === 'Zlata Ladjica,Perk,Češka Koča,Ana', imena(ucEvidencaData()));
 
 // stranke brez kilaže se ne prikažejo
-_kgVseMap = { a: 0, b: 300 };
+UCEN_LISTI = [{ org_id: 'a', doc_date: '2026-08-10', weight_kg: 0 }, { org_id: 'b', doc_date: '2026-08-12', weight_kg: 300 }];
 _ucSort = 'kg_desc';
 t('stranka z 0 kg se izpusti', imena(ucEvidencaData()).join(',') === 'Češka Koča', imena(ucEvidencaData()));
 
