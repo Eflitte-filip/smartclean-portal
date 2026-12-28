@@ -1,0 +1,13 @@
+-- ════════════════════════════════════════════════════════════════════════
+--  89_profil_pravilo.sql — profil se spet lahko spremeni (28. 12. 2026)
+--
+--  Od 84_revizija.sql so pravila za branje profilov v obliki (select …). Staro
+--  pravilo update_own_profile pa v svojem pogoju samo bere profiles, zato je baza
+--  vsako spremembo profila zavrnila z napako 42P17 (neskončna rekurzija): ime,
+--  slika, telefon, vloga in stikala v Uporabnikih.
+--  Pravilo je odveč: svojo vrstico dovoli že profiles_self_update (pravila se
+--  seštevajo), pravice pa varuje prožilec app.profiles_zascita_pravic.
+--
+--  Varno za vnovičen zagon.
+-- ════════════════════════════════════════════════════════════════════════
+drop policy if exists update_own_profile on public.profiles;
