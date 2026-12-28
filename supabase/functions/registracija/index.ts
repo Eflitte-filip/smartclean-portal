@@ -94,7 +94,7 @@ async function zabelezi(kljuc: string) { const { error } = await admin.from("ome
 async function pocisti() { await admin.from("omejitve").delete().lt("cas", new Date(Date.now() - 24 * 60 * MINUTA).toISOString()); }
 
 async function povabilo(id: { koda?: string; id?: string }) {
-  const q = admin.from("povabila").select("id,koda,vloga,org_id,velja_do,porabljeno,preklicano,ustvaril");
+  const q = admin.from("povabila").select("id,koda,vloga,org_id,velja_do,porabljeno,preklicano,ustvaril,zaposleni_id");
   const { data: p, error } = await (id.koda ? q.eq("koda", id.koda) : q.eq("id", id.id!)).maybeSingle();
   if (error) throw error;
   if (!p) return { napaka: "Koda ni veljavna.", status: 404 };
@@ -107,6 +107,11 @@ async function imeStranke(org: string | null) {
   if (!org) return null;
   const { data } = await admin.from("orgs").select("name").eq("id", org).maybeSingle();
   return data?.name ?? null;
+}
+async function imeZaposlenega(id: string | null) {
+  if (!id) return null;
+  const { data } = await admin.from("employees").select("ime").eq("id", id).maybeSingle();
+  return data?.ime ?? null;
 }
 
 // ── e-pošta ────────────────────────────────────────────────────────
@@ -162,9 +167,10 @@ async function poslji(komu: string, zadeva: string, html: string, besedilo: stri
     method: "POST",
     headers: { Authorization: "Bearer " + kljuc, "Content-Type": "application/json" },
     body: JSON.stringify({ from: OD, to: [komu], reply_to: ODGOVOR_NA, subject: zadeva, html, text: besedilo }),
-  });
-  if (!r.ok) {
-    console.error("Resend", r.status, await r.text());
+    signal: AbortSignal.timeout(20000),
+  }).catch((e) => { console.error("Resend", e); return null; });
+  if (!r?.ok) {
+    if (r) console.error("Resend", r.status, await r.text());
     return { napaka: "Sporočila ni bilo mogoče poslati. Poskusite znova čez minuto." };
   }
   return {};
@@ -206,10 +212,9 @@ async function preveriKodo(email: string, namen: "registracija" | "geslo", otp: 
   return { napaka: "Koda ni več veljavna. Zahtevajte novo.", status: 410 };
 }
 
-// nova koda (zapis zamenja prejšnjega) in pismo; ob napaki pošiljanja zapis odstrani
+// nova koda in pismo: ko pismo odide, prejšnje kode ne veljajo več; če ne odide, ostane v veljavi prejšnja (že poslana)
 async function novaKoda(o: { namen: "registracija" | "geslo"; email: string; ime?: string | null; povabilo_id?: string | null }): Promise<{ napaka?: string; koda?: string }> {
   const otp = sestMestna();
-  await admin.from("eposta_kode").delete().eq("email", o.email).eq("namen", o.namen);
   const { data: zap, error } = await admin.from("eposta_kode").insert({
     namen: o.namen, email: o.email, ime: o.ime ?? null, povabilo_id: o.povabilo_id ?? null,
     koda_hash: await zgosti(otp + ":" + o.email), velja_do: new Date(Date.now() + 15 * MINUTA).toISOString(),
@@ -218,6 +223,8 @@ async function novaKoda(o: { namen: "registracija" | "geslo"; email: string; ime
   const p = o.namen === "registracija" ? pismoRegistracija(o.ime ?? "", otp) : pismoGeslo(otp);
   const r = await poslji(o.email, p.zadeva, p.html, p.besedilo);
   if (r.napaka) { await admin.from("eposta_kode").delete().eq("id", zap.id); return r; }
+  const { error: sErr } = await admin.from("eposta_kode").delete().eq("email", o.email).eq("namen", o.namen).neq("id", zap.id);
+  if (sErr) console.error("stare kode", sErr);   // velja tako ali tako le najnovejša (reg_poskus)
   return {};
 }
 // največ 5 kod na uro na naslov in ne pogosteje kot na minuto — atomarno v bazi (vzporedni klici je ne obidejo); poskus se zabeleži
@@ -246,7 +253,7 @@ async function obravnavaj(req: Request): Promise<Response> {
     if (!KODA_OK.test(k)) { await zabelezi("koda-napaka:" + ip); return odgovor({ napaka: "Koda ni veljavna." }, 400); }
     const pv = await povabilo({ koda: k });
     if (!pv.p) { if (pv.status === 404) await zabelezi("koda-napaka:" + ip); return odgovor({ napaka: pv.napaka }, pv.status); }
-    return odgovor({ ok: true, vloga: pv.p.vloga, vlogaIme: VLOGE[pv.p.vloga], stranka: await imeStranke(pv.p.org_id), velja_do: pv.p.velja_do });
+    return odgovor({ ok: true, vloga: pv.p.vloga, vlogaIme: VLOGE[pv.p.vloga], stranka: await imeStranke(pv.p.org_id), velja_do: pv.p.velja_do, ime: await imeZaposlenega(pv.p.zaposleni_id) });
   }
 
   // ── začni registracijo: podatki → koda po e-pošti ─────────────────

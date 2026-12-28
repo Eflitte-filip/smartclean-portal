@@ -1,5 +1,31 @@
 [
  {
+  "v": "5.23",
+  "d": "2026-12-28",
+  "c": "2026-12-28T22:56:30+01:00",
+  "t": [
+   "Cene: nova cena in nov cenik stranke imata datum, od katerega veljata. Fakture prejšnjih mesecev ostanejo, kot so bile.",
+   "Nov cenik lahko prevzame artikle in cene obstoječega. Enakega artikla, cenika, stranke ali zaposlenega ni več mogoče dodati dvakrat.",
+   "Statistika: kosi brez teže so zbrani v enem oknu, kjer težo vpišeš za vse stranke naenkrat.",
+   "Prisotnost: odhod brez prihoda je viden v dnevu, mesecu, Mojih urah in Excelu. Nočna izmena ob premiku ure je sešteta pravilno.",
+   "Dostave: spremeniš samo eno vožnjo ali vse naslednje, vožnjo prestaviš na drug dan. Voznikova opomba je vidna v načrtu.",
+   "Reklamacije: vse reklamacije stranke so dostopne iz njenega okna, reklamacija lista pa iz okna lista.",
+   "Spremni listi: iskanje po številki najprej pokaže natanko to številko. Količina 1.200 je tisoč dvesto, ne ena.",
+   "Povabilo je lahko vezano na zaposlenega, poteklo povabilo podaljšaš. Obvestilo lahko pošlješ tudi vsem strankam.",
+   "Moj račun in Obvestila spet povesta, zakaj shranjevanje ni uspelo. Odjava prej vpraša, če imaš kaj neshranjenega.",
+   "Dnevnik sprememb pove tudi, komu in kako se je spremenil dostop.",
+   "Perilo s čipi: kos je pogrešan po treh delovnih dneh. Nedelje in prazniki se ne štejejo.",
+   "PDF: imena s tujimi črkami so izpisana v celoti.",
+   "Izbirni seznami v oknih so vidni v celoti, tudi pri dnu okna in nad tipkovnico telefona. Zelo dolga imena se prelomijo in ne razširijo več okna.",
+   "Telefon in tablica: vsi gumbi so dovolj veliki za prst, glavno dejanje je prvo, Izbriši je vedno sam v svoji vrsti. Besedilo opomb je večje.",
+   "Telefon v ležečem položaju: vsebina, meni in okna se ne skrijejo več za izrez zaslona. Gumb po dotiku ne ostane osvetljen.",
+   "Prijava: napaka je v vseh aplikacijah napisana enako in ob pravem polju.",
+   "Aplikacija za tablico 11.16: napačno stranko zamenjaš, ne da bi izgubil vpisane kose, izbris lista razveljaviš, nedokončan vnos počaka 14 dni.",
+   "Aplikacija za C72: Madež vedno velja za kos, ki je na zaslonu, včerajšnje skeniranje se ne pridruži novemu vozičku.",
+   "Aplikacija za voznike 1.3: dvojni dotik ne potrdi naslednje stranke, zavrženo potrditev razveljaviš, pot ostane narisana tudi po menjavi teme."
+  ]
+ },
+ {
   "v": "5.22",
   "d": "2026-12-28",
   "c": "2026-12-28T18:14:43+01:00",

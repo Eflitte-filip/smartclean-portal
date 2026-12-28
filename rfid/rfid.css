@@ -83,7 +83,7 @@ html.rfa,html.rfa body{background:var(--bg);}
 /* Označi: stranka in artikel */
 .rfa-izb{display:grid;grid-template-columns:minmax(0,1fr);gap:12px;}
 .rfa-izb label{display:flex;flex-direction:column;gap:6px;margin:0;font-size:var(--fs-13);color:var(--mid);}
-.rfa-izb select{width:100%;height:48px;}
+.rfa-izb select{width:100%;height:44px;border-radius:var(--r-md);}
 @media(min-width:600px){.rfa-izb{grid-template-columns:repeat(2,minmax(0,1fr));}}
 
 /* Poišči: skeniran kos */
@@ -112,6 +112,7 @@ html.rfa,html.rfa body{background:var(--bg);}
 .rfa .rf-okno-p .rf-pv{max-height:calc(100vh - 230px);max-height:calc(100dvh - 230px);overflow-y:auto;}   /* veliko strank: gumba ostaneta na zaslonu */
 .rfa .rf-tisk-st{margin:12px 0 0;font-size:var(--fs-13);color:var(--mid);}
 .rfa .rf-tisk-st:empty{display:none;}
+.rfa .rf-tisk-st.opoz{color:var(--st-warn-ink);}
 
 
 /* ── kartica zaposlenega (NFC na hrbtu C72, le skrbnik) ── */

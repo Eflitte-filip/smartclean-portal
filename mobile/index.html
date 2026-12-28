@@ -73,7 +73,7 @@
   --fs-12:.75rem; --fs-13:.8125rem; --fs-14:.875rem; --fs-15:.9375rem; --fs-16:1rem; --fs-18:1.125rem; --fs-20:1.25rem;
   --r-xs:4px; --r-sm:8px; --r-md:12px; --radius:16px; --r-full:999px; --ctrl-h:44px;
   --shadow-sm:0 1px 3px rgba(0,0,0,.12); --shadow:0 10px 40px rgba(0,0,0,.08); --shadow-lg:0 20px 56px rgba(0,0,0,.16);
-  --st-warn:#c2951f; --st-ok-ink:#1f7048; --st-warn-ink:#8a6510; --st-bad-ink:#b4483a;   /* besedilo: kontrast vsaj 4,5 : 1 */
+  --st-warn:#c2951f; --st-bad:#cf6b5c; --st-ok-ink:#1f7048; --st-warn-ink:#8a6510; --st-bad-ink:#b4483a;   /* besedilo: kontrast vsaj 4,5 : 1 */
   --seg-on:#ffffff;
   --cov-base:linear-gradient(160deg,#f7f8f8 0%,#edefee 55%,#e3e6e5 100%); --cov-ink:#101614; --cov-ink-2:rgba(16,22,20,.52); --cov-rob:rgba(13,31,23,.07); --cov-luc:rgba(255,255,255,.55); --cov-zrno-o:.42;
   --cov-1:rgba(143,151,158,.41); --cov-2:rgba(205,211,216,.36); --cov-steklo:rgba(255,255,255,.7);
@@ -86,7 +86,7 @@
   --line:rgba(255,255,255,.09); --line-strong:rgba(255,255,255,.16); --green-m:rgba(255,255,255,.06); --topbar-bg:rgba(12,12,13,.68);
   --wm-ink:#e8f1eb; --wm-green:#6ed3a1;
   --shadow-sm:0 1px 3px rgba(0,0,0,.45); --shadow:0 20px 50px rgba(0,0,0,.5); --shadow-lg:0 24px 64px rgba(0,0,0,.6);
-  --st-warn:#d8b24a; --st-ok-ink:#6ed3a1; --st-warn-ink:#d8b24a; --st-bad-ink:#e0857a;
+  --st-warn:#d8b24a; --st-bad:#e0857a; --st-ok-ink:#6ed3a1; --st-warn-ink:#d8b24a; --st-bad-ink:#e0857a;
   --seg-on:rgba(255,255,255,.14);
   --cov-base:linear-gradient(160deg,#262a29 0%,#181b1a 55%,#101211 100%); --cov-ink:#f4f7f5; --cov-ink-2:rgba(244,247,245,.52); --cov-rob:rgba(255,255,255,.07); --cov-luc:rgba(255,255,255,.09); --cov-zrno-o:.5;
   --cov-1:rgba(143,151,158,.36); --cov-2:rgba(205,211,216,.16); --cov-steklo:rgba(10,10,10,.6);
@@ -127,10 +127,10 @@ html.sc-booting,html.sc-booting body{overflow:hidden!important;}
 .btn,.pill-btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;height:var(--ctrl-h);padding:0 20px;border:1px solid transparent;border-radius:var(--r-full);
   font-size:var(--fs-15);font-weight:500;letter-spacing:-.005em;line-height:1.2;text-align:center;white-space:nowrap;transition:background-color .18s ease,border-color .18s ease,color .18s ease,opacity .18s ease;}
 .btn{background:var(--ink);color:var(--btn-ink);}
-.btn:hover:not(:disabled){opacity:.86;}
+@media(hover:hover){ .btn:hover:not(:disabled){opacity:.86;} }
 .btn:disabled{opacity:.4;}
 .btn.ghost,.btn.nevarno,.pill-btn{background:none;color:var(--ink);border-color:var(--line);}
-.btn.ghost:hover:not(:disabled),.pill-btn:hover:not(:disabled){opacity:1;border-color:var(--mid);}
+@media(hover:hover){ .btn.ghost:hover:not(:disabled),.pill-btn:hover:not(:disabled){opacity:1;border-color:var(--mid);} }
 .btn.nevarno{color:var(--st-bad-ink);}
 .btn.cela{width:100%;}
 .pill-btn{padding:0 18px;font-size:var(--fs-14);}
@@ -139,20 +139,21 @@ html.sc-booting,html.sc-booting body{overflow:hidden!important;}
 .pill-btn svg{width:14px;height:14px;flex:none;}
 .btn .ik-tisk{width:18px;height:18px;flex:none;}
 .icon-btn{position:relative;width:36px;height:36px;display:inline-flex;align-items:center;justify-content:center;flex:none;padding:0;border:1px solid var(--line);border-radius:50%;color:var(--ink);transition:border-color .18s ease;}
-.icon-btn:hover{border-color:var(--mid);}
+@media(hover:hover){ .icon-btn:hover{border-color:var(--mid);} }
 .icon-btn svg{width:16px;height:16px;display:block;}
 .icon-btn::after,.okno-x::after{content:"";position:absolute;top:-6px;right:-6px;bottom:-6px;left:-6px;}   /* dotik: vsaj 44 px */
 .icon-btn .i-moon{display:block;} .icon-btn .i-sun{display:none;}
 :root[data-theme="dark"] .icon-btn .i-moon{display:none;}
 :root[data-theme="dark"] .icon-btn .i-sun{display:block;}
 .link-btn{padding:12px 8px;margin:-12px -8px;color:var(--mid);font-size:var(--fs-13);text-decoration:underline;text-underline-offset:3px;white-space:nowrap;}
-.link-btn:hover{color:var(--ink);}
+@media(hover:hover){ .link-btn:hover{color:var(--ink);} }
 .field{margin-bottom:16px;}
 .field label{display:block;margin-bottom:8px;font-size:var(--fs-13);font-weight:500;color:var(--mid);}
 .field input,.field textarea,.isk input{width:100%;height:var(--ctrl-h);padding:0 14px;border:1px solid var(--line);border-radius:var(--r-md);background:var(--bg);color:var(--ink);font-size:var(--fs-15);
   -webkit-appearance:none;appearance:none;transition:border-color .18s ease;}
 .field textarea{height:auto;min-height:92px;padding:11px 14px;line-height:1.5;resize:none;display:block;}
-.field input:focus,.field textarea:focus,.isk input:focus{border-color:var(--ink);outline:none;}
+:root[data-theme="dark"] .auth .field input{border-color:rgba(255,255,255,.3);}
+.field input:focus,.field textarea:focus,.isk input:focus,:root[data-theme="dark"] .auth .field input:focus{border-color:var(--ink);outline:none;}
 .isk{position:relative;display:block;}
 .isk svg{position:absolute;left:14px;top:50%;width:16px;height:16px;margin-top:-8px;color:var(--mid);pointer-events:none;}
 .isk input{padding-left:40px;}
@@ -161,11 +162,15 @@ html.sc-booting,html.sc-booting body{overflow:hidden!important;}
 .msg{margin-top:14px;font-size:var(--fs-14);line-height:1.45;color:var(--mid);}
 .msg:empty{display:none;}
 .msg.bad{color:var(--st-bad-ink);}
+/* prijava: vrstica za napako ima prostor že prej, zato se gumb ob napaki ne premakne */
+#acctForm .msg{display:block;min-height:18px;margin:-10px 0 -8px;font-size:var(--fs-13);font-weight:500;line-height:18px;}
+#acctForm .btn{margin-top:16px;}
+.auth .field input.polje-napaka.polje-napaka{border-color:var(--st-bad);box-shadow:0 0 0 1px var(--st-bad);}
 .pw-wrap{position:relative;display:block;}
 .field .pw-wrap input{padding-right:48px;}
 .pw-eye{position:absolute;top:0;right:2px;width:44px;height:100%;display:flex;align-items:center;justify-content:center;color:var(--mid);}
 .seg{display:inline-flex;gap:2px;padding:3px;border-radius:var(--r-full);background:var(--green-m);}
-.seg-b{flex:1 1 auto;height:38px;padding:0 16px;border-radius:var(--r-full);color:var(--mid);font-size:var(--fs-14);font-weight:500;text-align:center;white-space:nowrap;transition:background-color .18s ease,color .18s ease;}
+.seg-b{flex:1 1 auto;height:44px;padding:0 16px;border-radius:var(--r-full);color:var(--mid);font-size:var(--fs-14);font-weight:500;text-align:center;white-space:nowrap;transition:background-color .18s ease,color .18s ease;}
 .seg-b.on{background:var(--seg-on);color:var(--ink);box-shadow:var(--shadow-sm);}
 .chev{color:var(--mid);font-size:1.25rem;font-weight:400;line-height:1;flex:none;}
 .kopije{display:flex;align-items:center;gap:12px;min-height:44px;font-size:var(--fs-15);cursor:pointer;}
@@ -173,10 +178,10 @@ html.sc-booting,html.sc-booting body{overflow:hidden!important;}
 
 /* ── prijava: naslovnica s svilo + obrazec (kot v portalu) ── */
 .auth{position:fixed;top:0;right:0;bottom:0;left:0;z-index:50;display:flex;flex-direction:column;background:var(--bg);overflow:auto;overscroll-behavior:contain;}
-.topbar-in{display:flex;align-items:center;gap:14px;height:64px;box-sizing:content-box;padding:env(safe-area-inset-top) 24px 0;}
+.topbar-in{display:flex;align-items:center;gap:14px;height:64px;box-sizing:content-box;padding:env(safe-area-inset-top) 24px 0;padding-left:calc(24px + env(safe-area-inset-left));padding-right:calc(24px + env(safe-area-inset-right));}
 .auth-top{flex:none;}
 .auth-top .topbar-in{justify-content:space-between;}
-.auth-main{flex:1 0 auto;display:grid;grid-template-columns:minmax(0,1.15fr) minmax(340px,.85fr);gap:clamp(28px,5vw,88px);padding:4px 32px calc(32px + env(safe-area-inset-bottom));}
+.auth-main{flex:1 0 auto;display:grid;grid-template-columns:minmax(0,1.15fr) minmax(340px,.85fr);gap:clamp(28px,5vw,88px);padding:4px 32px calc(32px + env(safe-area-inset-bottom));padding-left:calc(32px + env(safe-area-inset-left));padding-right:calc(32px + env(safe-area-inset-right));}
 .auth-hero{position:relative;isolation:isolate;overflow:hidden;display:flex;align-items:flex-end;min-height:420px;padding:clamp(28px,4vw,60px);border-radius:28px;background:var(--cov-base);
   box-shadow:inset 0 0 0 1px var(--cov-rob),inset 0 1px 0 var(--cov-luc);}
 .auth-hero::after{content:"";position:absolute;top:0;right:0;bottom:0;left:0;z-index:-1;border-radius:inherit;background-image:var(--cov-zrno);opacity:var(--cov-zrno-o);mix-blend-mode:soft-light;pointer-events:none;}
@@ -211,7 +216,7 @@ html.sc-booting,html.sc-booting body{overflow:hidden!important;}
 .pp-tile-x svg{width:14px;height:14px;}
 .pp-tile-x::before{content:"";position:absolute;top:-7px;right:-7px;bottom:-7px;left:-7px;}
 @media(max-width:900px){
-  .auth-main{display:flex;flex-direction:column;gap:28px;padding:4px 16px calc(20px + env(safe-area-inset-bottom));}
+  .auth-main{display:flex;flex-direction:column;gap:28px;padding:4px 16px calc(20px + env(safe-area-inset-bottom));padding-left:calc(16px + env(safe-area-inset-left));padding-right:calc(16px + env(safe-area-inset-right));}
   .auth-hero{flex:none;min-height:0;height:clamp(150px,26vh,230px);padding:22px 24px;border-radius:24px;transition:height .3s ease,opacity .3s ease,margin .3s ease,padding .3s ease;}
   .auth-claim{font-size:clamp(1.9rem,8.4vw,2.6rem);}
   .auth-slot{flex:1 0 auto;max-width:460px;align-self:center;}
@@ -261,10 +266,9 @@ html.sc-booting,html.sc-booting body{overflow:hidden!important;}
 .vnos-h{display:flex;align-items:flex-end;justify-content:space-between;gap:16px;margin-bottom:18px;}
 .vnos-t{min-width:0;}
 .vnos-st{margin-bottom:2px;font-size:var(--fs-14);color:var(--mid);font-variant-numeric:tabular-nums;}
-.stranka-btn{display:inline-flex;align-items:baseline;gap:10px;max-width:100%;min-height:36px;font:inherit;letter-spacing:inherit;}
+.stranka-btn{display:inline-flex;align-items:baseline;gap:10px;max-width:100%;min-height:44px;font:inherit;letter-spacing:inherit;}
 .stranka-btn span:first-child{min-width:0;overflow-wrap:anywhere;}
 .stranka-btn .chev{font-size:1.5rem;}
-.stranka-btn:disabled .chev{display:none;}
 .polje-btn{width:100%;height:52px;display:flex;align-items:center;justify-content:space-between;gap:12px;padding:0 16px;border:1px solid var(--line);border-radius:var(--radius);font-weight:500;transition:border-color .18s ease;}
 .skup{grid-column:1/-1;margin:22px 0 2px;font-size:var(--fs-14);font-weight:500;letter-spacing:-.005em;}
 .skup:first-child{margin-top:0;}
@@ -313,14 +317,14 @@ body.z-dnom .stage{padding-bottom:calc(88px + env(safe-area-inset-bottom));}
 .hist-h h2{font-size:var(--fs-18);font-weight:550;letter-spacing:-.012em;line-height:1.3;}
 .isci{display:flex;align-items:center;gap:6px;min-width:0;max-width:100%;}
 .isci > svg{width:16px;height:16px;margin-right:4px;color:var(--mid);flex:none;}
-.isci .pill-btn{height:40px;padding:0 14px;max-width:200px;}
+.isci .pill-btn{padding:0 14px;max-width:200px;}
 .isci .pill-btn.on{padding-right:10px;}
 .isci-datum{position:relative;display:inline-flex;}
 .isci-datum input{position:absolute;top:0;left:0;width:100%;height:100%;opacity:0;cursor:pointer;}
 .isci-datum input::-webkit-calendar-picker-indicator{position:absolute;top:0;left:0;width:100%;height:100%;margin:0;padding:0;cursor:pointer;}
 .listi{display:flex;flex-direction:column;gap:8px;}
 .list{width:100%;min-height:60px;display:grid;grid-template-columns:minmax(0,1fr) auto auto;align-items:center;gap:1px 14px;padding:9px 16px 9px 18px;}
-.list .l-ime{font-weight:500;line-height:1.35;overflow-wrap:anywhere;}
+.list .l-ime{font-size:var(--fs-16);font-weight:500;line-height:1.35;overflow-wrap:anywhere;}
 .list .l-kos{grid-column:2;grid-row:1 / span 2;white-space:nowrap;font-variant-numeric:tabular-nums;}
 .list .chev{grid-column:3;grid-row:1 / span 2;}
 .list .l-sub{grid-column:1;font-size:var(--fs-13);line-height:1.4;color:var(--mid);font-variant-numeric:tabular-nums;}
@@ -350,13 +354,13 @@ html.sirok .hist{flex:1;margin:0;}
 html.sirok .hist-h{flex:none;min-height:44px;margin:0;padding:24px 28px 16px;}
 
 /* ozka glava: kot v portalu, brez imena */
-@media(max-width:720px){ .topbar-in{gap:10px;padding-left:16px;padding-right:16px;} .who-name{display:none;} .sync-btn span{display:none;} }
+@media(max-width:720px){ .topbar-in{gap:10px;padding-left:16px;padding-right:16px;padding-left:calc(16px + env(safe-area-inset-left));padding-right:calc(16px + env(safe-area-inset-right));} .who-name{display:none;} .sync-btn span{display:none;} }
 @media(max-width:340px){ .tools{gap:12px;} .wordmark{font-size:1.35rem;} .isci .pill-btn{padding:0 11px;} }
 
 /* ── okna: ista animacija kot v portalu (oknoOdpri): okno zraste iz elementa, ki ga je odprl, in se vanj vrne ── */
 /* Zaprto okno je display:none (ne visibility:hidden). Chrome je vsebini okna, ki se je med hitrim zapri → odpri še
    animirala, pustil podedovano »hidden«: okno je bilo prazno. */
-.okno-back{position:fixed;top:0;right:0;bottom:0;left:0;z-index:55;display:none;align-items:center;justify-content:center;padding:24px;overscroll-behavior:contain;}
+.okno-back{position:fixed;top:0;right:0;bottom:0;left:0;z-index:55;display:none;align-items:center;justify-content:center;padding:24px;padding-left:max(24px,env(safe-area-inset-left));padding-right:max(24px,env(safe-area-inset-right));overscroll-behavior:contain;}
 .okno-back.odprto{display:flex;}
 .okno-zatemni{position:fixed;top:0;right:0;bottom:0;left:0;background:rgba(0,0,0,.42);opacity:0;transition:opacity .3s ease;pointer-events:none;}
 .okno-back.show .okno-zatemni{opacity:1;}
@@ -372,7 +376,7 @@ html.okno-zaklep{overflow:hidden;}
 .okno-h{position:relative;flex:none;display:flex;align-items:center;gap:12px;padding:16px 16px 16px 22px;border-bottom:1px solid var(--line);}
 .okno-h .t{flex:1 1 auto;min-width:0;font-size:var(--fs-18);font-weight:550;letter-spacing:-.012em;line-height:1.3;overflow-wrap:anywhere;}
 .okno-x{position:relative;flex:none;width:32px;height:32px;display:flex;align-items:center;justify-content:center;border:1px solid var(--line);border-radius:50%;color:var(--mid);transition:color .18s ease,border-color .18s ease;}
-.okno-x:hover{color:var(--ink);border-color:var(--mid);}
+@media(hover:hover){ .okno-x:hover{color:var(--ink);border-color:var(--mid);} }
 .okno-x svg{width:14px;height:14px;}
 .okno-b{flex:1 1 auto;min-height:0;padding:20px 22px 22px;overflow:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;}
 .okno-akc{flex:none;display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:10px;padding:14px 22px;border-top:1px solid var(--line);}
@@ -384,6 +388,7 @@ html.okno-zaklep{overflow:hidden;}
 .sc-modal-back.show{opacity:1;}
 .sc-modal{width:100%;max-width:420px;padding:22px 22px 18px;background:var(--surface);color:var(--ink);border:1px solid var(--line);border-radius:var(--radius);box-shadow:var(--shadow-lg);transform:translate3d(0,14px,0) scale(.965);transition:transform .18s var(--gib-ven);}
 .sc-modal-back.show .sc-modal{transform:none;transition:transform .5s var(--gib);}
+.sc-modal:focus{outline:none;}
 .sc-modal h4{font-size:var(--fs-18);font-weight:550;letter-spacing:-.012em;line-height:1.3;}
 .sc-modal p{margin-top:8px;color:var(--mid);line-height:1.5;white-space:pre-line;}
 .sc-modal p:empty{display:none;}
@@ -427,7 +432,8 @@ html.sc-notrans,html.sc-notrans *,html.sc-notrans *::before,html.sc-notrans *::a
 .sc-toast{position:fixed;left:50%;bottom:calc(24px + env(safe-area-inset-bottom));z-index:100;width:-webkit-max-content;width:max-content;max-width:calc(100vw - 32px);padding:11px 18px;border-radius:24px;
   background:#0a0a0a;color:#fff;font-size:var(--fs-14);line-height:1.4;text-align:center;box-shadow:var(--shadow-lg);
   opacity:0;transform:translate3d(-50%,18px,0) scale(.96);transition:opacity .16s ease,transform .2s var(--gib-ven);pointer-events:none;}
-:root[data-theme="dark"] .sc-toast{background:#2a2a2c;}
+:root[data-theme="dark"] .sc-toast{background:var(--ink);color:var(--bg);}
+:root[data-theme="dark"] .sc-toast-akc{background:rgba(0,0,0,.08);}
 .sc-toast.show{opacity:1;transform:translate3d(-50%,0,0);transition:opacity .26s ease,transform .6s var(--gib);}
 .sc-toast.z-akcijo{display:flex;align-items:center;gap:14px;padding:8px 8px 8px 18px;text-align:left;}
 .sc-toast.z-akcijo.show{pointer-events:auto;}
@@ -532,8 +538,8 @@ html.sc-sam.sc-pod-uro[data-theme="light"] #sc-vrh{background:#0a0a0a;}
             <input type="email" id="acctEmail" inputmode="email" autocapitalize="none" autocorrect="off" autocomplete="username" enterkeyhint="next" /></div>
           <div class="field"><label for="acctPass">Geslo</label>
             <input type="password" id="acctPass" autocomplete="current-password" autocapitalize="none" autocorrect="off" spellcheck="false" /></div>
-          <button type="submit" class="btn" id="acctBtn">Prijavi se</button>
           <div class="msg bad" id="acctErr" role="alert"></div>
+          <button type="submit" class="btn" id="acctBtn">Prijavi se</button>
         </form>
         <p class="pod"><button type="button" class="link-btn" id="acctBack" hidden>Nazaj</button></p>
       </div>
@@ -596,7 +602,7 @@ html.sc-sam.sc-pod-uro[data-theme="light"] #sc-vrh{background:#0a0a0a;}
     </div>
   </main>
   <!-- telefon: vsota in glavni gumb sta vedno pri roki, ko je povzetek izven zaslona -->
-  <div class="vnos-dno" id="vnosDno" hidden><div class="pv-dno"><p class="pv-sk" id="vdKos"></p><button class="btn" type="button" id="vdBtn">Zaključi</button></div></div>
+  <div class="vnos-dno" id="vnosDno" hidden><div class="pv-dno"><p class="pv-sk" id="vdKos"></p><button class="btn vel" type="button" id="vdBtn">Zaključi</button></div></div>
 </div>
 
 <!-- ══════════ OKNA ══════════ -->
@@ -675,7 +681,7 @@ html.sc-sam.sc-pod-uro[data-theme="light"] #sc-vrh{background:#0a0a0a;}
    Podatki ostanejo v istih ključih kot v prejšnjih različicah (pralnica:*),
    zato posodobitev ne izgubi ničesar.
    ══════════════════════════════════════════════════════════════════════ */
-var VARIANTA = "splet", APP_VERZIJA = "11.15";
+var VARIANTA = "splet", APP_VERZIJA = "11.16";
 var DOK_BIZ = ["BSMART d.o.o.", "Škalska cesta 6, 3210 Slovenske Konjice", "+386 41 209 676", "+386 68 693 988", "blanka.kovacic1@gmail.com"];
 var PRIVZETI_PORTAL = "https://anrhtgbckxrccnafcmsz.supabase.co";
 var PRIVZETI_KLJUC = "sb_publishable_LYMbUOYW2IFz4NxgvjXLOg_PJ2-qpS4";   // javni ključ (RLS varuje podatke)
@@ -1106,7 +1112,7 @@ window.addEventListener("popstate", function(){
   if(_zgod > 0) _zgod--;
   var top = odprtaOkna[odprtaOkna.length - 1]; if(!top) return;
   _zgodIzNazaj = true;
-  try{ if(top === "oknoPotrdi"){ _ptDa = null; zapriPotrdi(); } else zapriOkno(top); }finally{ _zgodIzNazaj = false; }
+  try{ if(top === "oknoPotrdi") ptNe(); else zapriOkno(top); }finally{ _zgodIzNazaj = false; }
   if(_okna[top] && !_okna[top].zapiram) zgodOdpri();   // okno se ni smelo zapreti: vrni porabljeni vnos zgodovine
 });
 /* priprava: ločena plast zatemnitve in ovoj vsebine (nasprotni razteg) v vsakem oknu */
@@ -1124,18 +1130,19 @@ document.querySelectorAll(".okno-back").forEach(function(back){
 });
 
 /* ── potrditev: kot potrdiModal v portalu ── */
-var _ptDa = null, _ptFokus = null;
-function askConfirm(naslov, sporocilo, gumbDa, onYes, nevarno, gumbNe){
+var _ptDa = null, _ptNe = null, _ptFokus = null;
+function askConfirm(naslov, sporocilo, gumbDa, onYes, nevarno, gumbNe, izvor, onNe){
   $("ptT").textContent = naslov; $("ptSp").textContent = brezPike(sporocilo || "");
   $("ptDa").textContent = gumbDa || "Potrdi"; $("ptNe").textContent = gumbNe || "Prekliči";
   $("ptDa").className = "sc-modal-btn " + (nevarno ? "danger" : "primary");
-  _ptDa = onYes; _ptFokus = document.activeElement;
+  _ptDa = onYes; _ptNe = onNe || null; _ptFokus = document.activeElement;
   var bilo = odprtaOkna.indexOf("oknoPotrdi") >= 0;
   odprtaOkna = odprtaOkna.filter(function(x){ return x !== "oknoPotrdi"; }); odprtaOkna.push("oknoPotrdi");
   if(!bilo){ zgodOdpri(); oknoZaklep(); }
   var back = $("oknoPotrdi"); clearTimeout(_ptSkrij); back.classList.add("vidno"); void back.offsetWidth; back.classList.add("show");
   /* pri brisanju/zavrženju je privzet »Prekliči« (Enter na tipkovnici ne izbriše po nesreči) */
-  try{ $(nevarno ? "ptNe" : "ptDa").focus({ preventScroll: true }); }catch(e){}
+  /* na dotik dobi fokus okno, ne gumb: Safari okoli gumba izriše debel obroč */
+  try{ var pf = $(nevarno ? "ptNe" : "ptDa"); if(!matchMedia("(hover:hover)").matches){ pf = back.querySelector(".sc-modal"); pf.tabIndex = -1; } pf.focus({ preventScroll: true }); }catch(e){}
 }
 var _ptSkrij = null;
 function zapriPotrdi(){
@@ -1145,9 +1152,10 @@ function zapriPotrdi(){
   odprtaOkna = odprtaOkna.filter(function(x){ return x !== "oknoPotrdi"; });
   try{ if(_ptFokus && _ptFokus.isConnected) _ptFokus.focus({ preventScroll: true }); }catch(e){}
 }
-$("ptDa").onclick = function(e){ e.stopPropagation(); var f = _ptDa; _ptDa = null; zapriPotrdi(); if(f) f(); };
-$("ptNe").onclick = function(e){ e.stopPropagation(); _ptDa = null; zapriPotrdi(); };
-$("oknoPotrdi").addEventListener("click", function(e){ if(e.target === this){ _ptDa = null; zapriPotrdi(); } });
+function ptNe(){ var f = _ptNe; _ptDa = _ptNe = null; zapriPotrdi(); if(f) f(); }
+$("ptDa").onclick = function(e){ e.stopPropagation(); var f = _ptDa; _ptDa = _ptNe = null; zapriPotrdi(); if(f) f(); };
+$("ptNe").onclick = function(e){ e.stopPropagation(); ptNe(); };
+$("oknoPotrdi").addEventListener("click", function(e){ if(e.target === this) ptNe(); });
 
 /* ══════════ TEMA ══════════ */
 function autoDark(){ var h = new Date().getHours(); return !(h >= 7 && h < 19); }
@@ -1212,8 +1220,8 @@ function konecUrejanja(){ praznOsnutek(); var o = odlozenVnos; odlozenVnos = nul
 /* ── neshranjen spremni list ostane na napravi ──
    Zaprt zavihek, »nazaj« brez odprtega okna, izklop tablice ali iOS, ki aplikacijo v ozadju ugasne,
    je prej izbrisal vse vpisane kose. Osnutek NOVEGA lista se shrani ob vsaki spremembi (za vsakega
-   uporabnika posebej) in se ob naslednjem vstopu obnovi — največ 3 dni star. */
-var OSNUTEK_KEY = "pralnica:osnutek:";
+   uporabnika posebej) in se ob naslednjem vstopu obnovi — največ 14 dni star (prej 3: vnos s četrtka pred prazniki je do ponedeljka izginil). */
+var OSNUTEK_KEY = "pralnica:osnutek:", OSNUTEK_MS = 14 * 864e5;
 function osnutekKljuc(){ return OSNUTEK_KEY + (aktivniEmail || "").toLowerCase(); }
 function popravekKljuc(){ return OSNUTEK_KEY + "popravek:" + (aktivniEmail || "").toLowerCase(); }
 function shraniOsnutek(){
@@ -1221,27 +1229,28 @@ function shraniOsnutek(){
   try{
     if(!urSpremenjen()) localStorage.removeItem(popravekKljuc());
     else localStorage.setItem(popravekKljuc(), JSON.stringify({ email: aktivniEmail, id: editingId, odtis: _urOdtis, osn: (entryById(editingId) || {}).popravljeno_at || null, v: posnetekVnosa(), t: Date.now() }));
-    if(editingId) return;
+    if(editingId){ if(odlozenVnos) localStorage.setItem(osnutekKljuc(), JSON.stringify(Object.assign({}, odlozenVnos, { t: Date.now() }))); return; }   // nedokončan nov list počaka tudi, če se aplikacija med popravljanjem zapre
     if(!selectedId){ localStorage.removeItem(osnutekKljuc()); return; }
     localStorage.setItem(osnutekKljuc(), JSON.stringify(Object.assign(posnetekVnosa(), { t: Date.now() })));
   }catch(e){}
 }
 function preberiOsnutek(){
   if(!aktivniEmail || !LS) return null;
-  try{ var o = JSON.parse(localStorage.getItem(osnutekKljuc()) || "null"); return (o && o.c && Date.now() - (o.t || 0) < 3 * 864e5) ? o : null; }catch(e){ return null; }
+  try{ var o = JSON.parse(localStorage.getItem(osnutekKljuc()) || "null"); return (o && o.c && Date.now() - (o.t || 0) < OSNUTEK_MS) ? o : null; }catch(e){ return null; }
 }
 /* popravek, prekinjen z zaprtjem aplikacije; če je bil list medtem spremenjen, ne velja več */
 function preberiPopravek(){
   if(!aktivniEmail || !LS) return null;
   try{
     var o = JSON.parse(localStorage.getItem(popravekKljuc()) || "null"), e = o && entryById(o.id);
-    return e && Date.now() - (o.t || 0) < 3 * 864e5 && (e.popravljeno_at || null) === o.osn ? o : null;
+    return e && Date.now() - (o.t || 0) < OSNUTEK_MS && (e.popravljeno_at || null) === o.osn ? o : null;
   }catch(e){ return null; }
 }
 function uporabiOsnutek(o){
+  var dan = isoDan(new Date(o.t || Date.now()));   // iz katerega dne je; list bo imel današnji datum
   if(!vrniVnos(o)) return;
   osveziVse();
-  if(draftPieces() > 0 || draftStOpomb()) toast("Nedokončan spremni list je obnovljen");
+  if(draftPieces() > 0 || draftStOpomb()) toast(dan === todayISO() ? "Nedokončan spremni list je obnovljen" : "Nedokončan spremni list od " + fmtDateHuman(dan) + " je obnovljen");
 }
 
 var IKO_X = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M17 7 7 17M7 7l10 10"/></svg>';
@@ -1251,7 +1260,7 @@ function vnosNaslov(){
   var c = clientById(selectedId), e = editingId ? entryById(editingId) : null, b = $("strankaBtn");
   $("vnosNaslov").hidden = !!c; $("izbira").hidden = !!c; $("vnosTelo").hidden = !c; $("pocistiBtn").hidden = !c;
   $("vnosSt").hidden = !c; $("vnosSt").textContent = e ? "Urejanje " + e.stevilka : "Nov spremni list " + nextNumber();
-  b.hidden = !c; b.disabled = !!e; $("strankaIme").textContent = c ? c.naziv : "";
+  b.hidden = !c; $("strankaIme").textContent = c ? c.naziv : "";
 }
 function renderEntry(){
   var body = $("vnosTelo"), c = clientById(selectedId);
@@ -1351,12 +1360,39 @@ $("vnIsci").oninput = risiIzbiro;
   var z = (this.id === "stIsci" ? $("stGrid") : $("vnStranke")).querySelectorAll("[data-c]"); if(this.value.trim() && z.length === 1) z[0].click();   // en sam zadetek: Enter ga izbere
 }); });
 $("acctEmail").addEventListener("keydown", function(e){ if(e.key === "Enter" && !$("acctPass").value){ e.preventDefault(); $("acctPass").focus(); } });
+/* vpisani kosi gredo k istoimenskim artiklom nove stranke; vrne tiste, ki jih ta nima (obdrzi: ostanejo na listu z imenom) */
+function prenesiKose(star, nova, obdrzi){
+  var brez = [], q = {}, dod = [], kl = function(a){ return normaliziraj(a.naziv).replace(/\s+/g, " ").trim(); };
+  artikliVnosa(star).forEach(function(a, i){
+    var k = draftQty[a.id] || 0; if(!(k > 0)) return;
+    var b = nova.artikli.find(function(x){ return x.naziv === a.naziv; }) || nova.artikli.find(function(x){ return kl(x) === kl(a); });
+    if(!b){ brez.push(a.naziv + " (" + stevilo(k) + ")"); if(!obdrzi) return; b = { id: "zs" + i, uuid: null, naziv: a.naziv, teza: null, vid: true }; dod.push(b); }
+    q[b.id] = (q[b.id] || 0) + k;
+  });
+  selectedId = nova.id; draftQty = q; draftDodatni = dod; showHidden = false;
+  return brez;
+}
+function poPrenosu(nova, brez){ osveziVse(); naVrh(); if(brez.length) toast(nova.naziv + " nima: " + brez.join(", ")); }
 function pickClient(id){
   if(clientPickerMode === "search" && _okna.oknoStranke){ zapriOkno("oknoStranke"); clientPickerMode = "entry"; searchMode = "client"; searchClientId = id; risiIskanje(); renderList(); return; }
   if(selectedId !== id){
-    var star = clientById(selectedId), prej = star && (draftPieces() > 0 || draftStOpomb()) ? posnetekVnosa() : null;
+    var star = clientById(selectedId), nova = clientById(id);
+    if(editingId && star && nova){
+      $("vnIsci").value = ""; poPrenosu(nova, prenesiKose(star, nova, true)); zapriOkno("oknoStranke");
+      if(portalAuth) osveziStrankinArtikle(id);
+      return;
+    }
+    var kosov = draftPieces(), prej = star && (kosov > 0 || draftStOpomb()) ? posnetekVnosa() : null, gre = 0;
+    if(prej && nova && kosov){ prenesiKose(star, nova); gre = draftPieces(); }   // koliko kosov ima artikel tudi pri novi stranki
     praznOsnutek(); selectedId = id;
-    if(prej) toast("Vnos za " + star.naziv + " je izbrisan", { besedilo: "Razveljavi", ob: function(){ if(!editingId && vrniVnos(prej)) osveziVnos(); } });
+    if(prej){
+      var izbrisan = function(){ toast("Vnos za " + star.naziv + " je izbrisan", { besedilo: "Razveljavi", ob: function(){ if(!editingId && vrniVnos(prej)) osveziVnos(); } }); };
+      if(!gre) izbrisan();
+      else askConfirm("Prenesi vpisane kose?", star.naziv + " → " + nova.naziv + " · " + (gre === kosov ? sKosi(kosov) : stevilo(gre) + " od " + sKosi(kosov)), "Prenesi", function(){
+        if(editingId || selectedId !== id || !vrniVnos(prej)) return;
+        poPrenosu(nova, prenesiKose(star, nova));
+      }, false, "Ne", null, izbrisan);
+    }
   }
   $("vnIsci").value = ""; osveziVnos(); naVrh();
   zapriOkno("oknoStranke");
@@ -1457,7 +1493,7 @@ function novZapis(c, lines, st){
     strankaId: c.id, orgUuid: c.orgUuid || null, strankaNaziv: c.naziv, strankaPodjetje: c.podjetje, strankaNaslov: c.naslov, strankaDavcna: c.davcna,
     izdal: (session ? session.user : ""), postavke: lines, skupajKosov: lines.reduce(function(a, l){ return a + l.kosov; }, 0),
     kg: tezaVnosa(), prevoz: draftPrevoz, opombaStranka: draftOpombaStranka || "", opombaEvidenca: draftOpombaEvidenca || "",
-    saved: true, syncedAt: null, syncNapaka: null };
+    saved: true, syncedAt: null, syncNapaka: null, poslan: false };
 }
 function pregledHtml(e, shranjen){   // shranjen: številka je že v naslovu okna
   var op = opombeHtml(e.opombaStranka, e.opombaEvidenca);
@@ -1548,7 +1584,7 @@ function startEdit(id){
 /* napol vpisan nov list počaka in se po urejanju vrne */
 function odloziVnos(){ if(!editingId && selectedId && (draftPieces() > 0 || draftStOpomb())) odlozenVnos = posnetekVnosa(); }
 var _urOdtis = "";
-function urOdtis(){ return JSON.stringify([draftLines().map(function(l){ return [l.naziv, l.kosov]; }), draftPrevoz, draftOpombaStranka || "", draftOpombaEvidenca || ""]); }
+function urOdtis(){ return JSON.stringify([selectedId, draftLines().map(function(l){ return [l.naziv, l.kosov]; }), draftPrevoz, draftOpombaStranka || "", draftOpombaEvidenca || ""]); }
 function urSpremenjen(){ return !!editingId && urOdtis() !== _urOdtis; }
 /* list je v portalu nov ali popravljen, postavke pa se še niso prenesle: brez njih ga ne kažemo, tiskamo in urejamo */
 function cakaPostavke(e){
@@ -1573,6 +1609,7 @@ function nadaljujPopravek(osn, o){
   prekinjenUr = null;
   if(!o || o.email !== aktivniEmail || !vrniPopravek(o.id, o.odtis, o.v)) return false;
   odlozenVnos = osn || null;   // nedokončan nov list počaka do konca urejanja
+  shraniOsnutek();
   return true;
 }
 function opisiSpremembe(stare, nova, sKg, nKg, sPre, nPre){
@@ -1595,6 +1632,11 @@ async function saveEdit(){
   if(!urSpremenjen()){ konecUrejanja(); osveziVse(); return; }
   var novaKg = tezaVnosa(), kdo = (session ? session.user : "") || "osebje", cas = zdaj().toISOString();
   var opis = opisiSpremembe(e.postavke, lines, e.kg, novaKg, e.prevoz, draftPrevoz);
+  var c = clientById(selectedId), staraSt = strankaLista(e);
+  if(c && staraSt && c !== staraSt){
+    opis = e.strankaNaziv + "→" + c.naziv + (opis === "brez vsebinskih sprememb" ? "" : ", " + opis);
+    e.strankaId = c.id; e.orgUuid = c.orgUuid || null; e.strankaNaziv = c.naziv; e.strankaPodjetje = c.podjetje; e.strankaNaslov = c.naslov; e.strankaDavcna = c.davcna;
+  }
   /* opomba gre v portal le, če je bila spremenjena tu (sicer bi prepisala novejšo iz portala) */
   e.osSpr = !!e.osSpr || (e.opombaStranka || "") !== (draftOpombaStranka || "");
   e.oeSpr = !!e.oeSpr || (e.opombaEvidenca || "") !== (draftOpombaEvidenca || "");
@@ -1624,7 +1666,7 @@ function delEntry(id, izvor){
     /* odgovor na pošiljanje se je lahko izgubil: list je morda že v portalu in bi se od tam vrnil */
     if(syncTecev) await _vrsta;
     if(vPortalu(e)){ toast("Spremni list je že v portalu. Izbriši ga tam."); return; }
-    if(e.poslan || (e.syncNapaka && !e.stevilkaZasedena)){
+    if(e.poslan || (e.poslan === undefined && e.syncNapaka && !e.stevilkaZasedena)){   // false: pisanje v portal se še ni začelo; zapisi starejših različic oznake nimajo
       var v = null;
       try{ v = await zRokom(api("delivery_notes?legacy_id=eq." + encodeURIComponent(e.id) + "&select=id&limit=1"), 5000); }catch(_){}
       if(!v){ toast("Brez povezave ni mogoče preveriti, ali je spremni list že v portalu"); return; }
@@ -1632,10 +1674,15 @@ function delEntry(id, izvor){
     }
     zapriOkno("oknoPredogled");
     await deleteSyncPdf(e);
+    var mesto = entries.indexOf(e);
     entries = entries.filter(function(x){ return x.id !== id; });
     if(id === editingId) konecUrejanja();
     await saveEntries(); osveziVse(); risiSyncGumb();
-    toast("Spremni list " + e.stevilka + " je izbrisan");
+    toast("Spremni list " + e.stevilka + " je izbrisan", { besedilo: "Razveljavi", ob: async function(){
+      if(entries.some(function(x){ return x.id === e.id || x.stevilka === e.stevilka; })) return;
+      entries.splice(mesto < 0 ? entries.length : mesto, 0, e); e.pdfSaved = false;
+      await saveEntries(); osveziVse(); risiSyncGumb(); savePdfs(e); syncPush();
+    } });
   }, true, "Prekliči", izvor);
 }
 /* številka je v portalu zasedena z drugim listom → predlagaj prosto (portal + naprava) */
@@ -1680,9 +1727,10 @@ function iskani(nacin, v){
 }
 /* skupine: brez iskanja najprej listi, ki čakajo na prenos, nato po dnevih zadnjih 40; pri iskanju po dnevih do 200 zadetkov */
 function skupineListov(){
-  var isce = !!searchMode, sk = [], zadnja = null;
+  var isce = !!searchMode, sk = [], zadnja = null, st = searchMode === "id" ? searchQuery.replace(/^0+/, "") : "";
+  function tocen(e){ return st && String(e.stevilka || "").split("/")[0] === st ? 1 : 0; }
   var vsi = (isce ? iskani(searchMode, searchMode === "id" ? searchQuery : searchMode === "date" ? searchDate : searchClientId) : entries.slice())
-    .sort(function(a, b){ return String(b.datum || "").localeCompare(String(a.datum || "")) || stKljuc(b) - stKljuc(a); });
+    .sort(function(a, b){ return tocen(b) - tocen(a) || String(b.datum || "").localeCompare(String(a.datum || "")) || stKljuc(b) - stKljuc(a); });
   var cakajo = isce ? [] : vsi.filter(function(e){ return !e.syncedAt; });
   if(cakajo.length) sk.push({ ime: "Čaka na prenos", listi: cakajo, caka: true });
   (isce ? vsi.slice(0, 200) : vsi.filter(function(e){ return e.syncedAt; }).slice(0, Math.max(0, 40 - cakajo.length))).forEach(function(e){
@@ -2163,7 +2211,7 @@ function prikaziSpletnoPrijavo(msg, email){
   if(session) odloziPopravek();
   session = null; zapriVsaOkna(); pokaziPrijavo();
   $("profili").hidden = true; $("prijavaObr").hidden = false; $("acctBack").hidden = true;
-  $("acctErr").textContent = msg || ""; $("acctPass").value = "";
+  acctNapaka(msg); $("acctPass").value = "";
   if(email) $("acctEmail").value = email;
 }
 /* vstop lahko sprožita zagon in obrazec hkrati: velja le zadnji (počasnejši starejši
@@ -2244,7 +2292,7 @@ function showAccountLogin(msg, email){
   if(SPLET){ prikaziSpletnoPrijavo(msg, email); return; }
   _prijavaNazaj = null; session = null; zapriVsaOkna(); pokaziPrijavo();
   $("profili").hidden = true; $("prijavaObr").hidden = false;
-  $("acctErr").textContent = msg || ""; $("acctPass").value = "";
+  acctNapaka(msg); $("acctPass").value = "";
   if(email){ $("acctEmail").value = email; setTimeout(function(){ if(!$("prijavaObr").hidden) $("acctPass").focus(); }, 60); }
   $("acctBack").hidden = !savedProfs.length;
 }
@@ -2320,10 +2368,15 @@ async function portalProfil(){
   if(!portalAuth || portalAuth.email !== kdo) throw new Error("ni povezave");   // medtem je prijavljen nekdo drug: podatki niso njegovi
   return out;
 }
+/* napaka ob prijavi: vrstica pod poljema (prostor je zanjo pripravljen), polje z napako rdeče – enako kot v portalu */
+function acctNapaka(t, polje){
+  ["acctEmail", "acctPass"].forEach(function(i){ $(i).classList.toggle("polje-napaka", !!t && i === polje); });
+  $("acctErr").textContent = t || ""; if(t && polje) $(polje).focus();
+}
 async function acctSubmit(){
-  var em = ($("acctEmail").value || "").trim(), pw = $("acctPass").value || "", btn = $("acctBtn"), er = $("acctErr");
-  if(!em || !pw){ er.textContent = em ? "Vpišite geslo" : "Vpišite e-naslov"; $(em ? "acctPass" : "acctEmail").focus(); return; }
-  btn.disabled = true; btn.textContent = "Prijavljam …"; er.textContent = "";
+  var em = ($("acctEmail").value || "").trim(), pw = $("acctPass").value || "", btn = $("acctBtn");
+  if(!em || !pw){ acctNapaka(em ? "Vpišite geslo" : "Vpišite e-naslov", em ? "acctPass" : "acctEmail"); return; }
+  btn.disabled = true; btn.textContent = "Prijavljam …"; acctNapaka("");
   try{
     if(SPLET){
       var c = avtKlient(); if(!c) throw new Error("ni povezave");
@@ -2337,7 +2390,7 @@ async function acctSubmit(){
     aktivniEmail = "";
     await portalLogin(em, pw);
     var prof = await portalProfil();
-    if(!prof.dostop){ portalAuth = null; await savePortalAuth(); er.textContent = NI_DOSTOPA; return; }
+    if(!prof.dostop){ portalAuth = null; await savePortalAuth(); acctNapaka(NI_DOSTOPA); return; }
     var email = prof.email || em;
     if(portalAuth.email !== email){ portalAuth.email = email; await savePortalAuth(); }   // vpisan je bil lahko z drugimi črkami
     savedProfs = savedProfs.filter(function(p){ return p.email !== email; });
@@ -2347,7 +2400,8 @@ async function acctSubmit(){
     vstopi(np);   // pravkar se je prijavil z geslom → brez kode
   }catch(e){
     var m = (e && e.message) || "";
-    er.textContent = /invalid login|invalid_grant|credentials/i.test(m) ? "Napačen e-naslov ali geslo" : jeOmrezna(m) ? "Ni povezave z internetom" : /rate|too many/i.test(m) ? "Preveč poskusov. Poskusite čez nekaj minut." : /confirm/i.test(m) ? "Ta račun še ni potrjen" : "Prijava ni uspela";
+    if(/invalid login|invalid_grant|credentials/i.test(m)) acctNapaka("E-naslov in geslo se ne ujemata", "acctPass");
+    else acctNapaka(jeOmrezna(m) ? "Ni povezave z internetom" : /rate|too many/i.test(m) ? "Preveč poskusov zapored. Poskusite čez nekaj minut." : /confirm/i.test(m) ? "Ta račun še ni potrjen. Javite se administratorju." : "Prijava ni uspela. Poskusite znova.");
   }finally{ btn.disabled = false; btn.textContent = "Prijavi se"; }
 }
 $("acctForm").addEventListener("submit", function(e){ e.preventDefault(); acctSubmit(); });
@@ -2522,7 +2576,7 @@ function doLogin(u){
 /* »Zamenjaj« (tablica): izbira drugega uporabnika; ob naslednjem zagonu se odpre izbira */
 function odidi(){
   if(!urSpremenjen()){ if(SPLET) location.href = "../"; else logout(); return; }
-  askConfirm("Zavrzi spremembe?", "Spremni list " + entryById(editingId).stevilka, "Zavrzi", function(){ konecUrejanja(); odidi(); }, true, "Nazaj");
+  askConfirm("Zavrzi spremembe?", "Spremni list " + entryById(editingId).stevilka, "Zavrzi", function(){ konecUrejanja(); shraniOsnutek(); odidi(); }, true, "Nazaj");
 }
 function logout(){ zapriVsaOkna(); session = null; if(settings.zadnjiProfil){ settings.zadnjiProfil = ""; saveSettings(); } prikaziProfile(); }
 $("zamenjajBtn").onclick = odidi;

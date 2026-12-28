@@ -14,7 +14,7 @@ eval(src.match(/ {2}var PRIS_NAJ_SEK = .*;/)[0] + grab('danLocal') + grab('hmLoc
 let pass = 0, fail = 0;
 const t = (n, dobljeno, cakam) => { const c = JSON.stringify(dobljeno) === JSON.stringify(cakam); if (c) { pass++; console.log('  ok   ' + n); } else { fail++; console.log('  FAIL ' + n + '  -> ' + JSON.stringify(dobljeno)); } };
 const V = s => s.split(', ').map((x, i) => { const [type, dan, ura] = x.split(' '); return { id: i, type, ts: new Date('2026-12-' + dan + 'T' + ura + ':00').toISOString() }; });
-const kratko = s => izmene(V(s)).map(x => x.dan.slice(8) + ' ' + hmLocal(x.in.ts) + '–' + (x.out ? hmLocal(x.out.ts) : '…'));
+const kratko = s => izmene(V(s)).map(x => x.dan.slice(8) + ' ' + (x.in ? hmLocal(x.in.ts) : '…') + '–' + (x.out ? hmLocal(x.out.ts) : '…'));
 
 t('običajen dan', kratko('in 08 07:00, out 08 15:02'), ['08 07:00–15:02']);
 t('dolg dan 05:30–21:00', kratko('in 08 05:30, out 08 21:00'), ['08 05:30–21:00']);
@@ -25,7 +25,10 @@ t('pozabljen jutranji prihod pokvari le svoj dan', kratko('in 08 15:03, in 09 06
 t('ročno vpisan odhod čez polnoč do 16 h', kratko('in 08 09:00, out 09 00:30'), ['08 09:00–00:30']);
 t('izmeni, ki se stikata, ob vsakem vrstnem redu zapisov', [[0, 1, 2, 3], [0, 2, 1, 3]].map(r => { const v = V('in 08 06:00, out 08 14:00, in 08 14:00, out 08 22:00'); return izmene(r.map(i => v[i])).map(x => x.sek / 3600); }), [[8, 8], [8, 8]]);
 t('sekunde kartice: trajanje je razlika izpisanih minut', izmene([{ type: 'in', ts: '2026-12-08T05:18:50Z' }, { type: 'out', ts: '2026-12-08T13:33:10Z' }]).map(x => [hmLocal(x.in.ts), hmLocal(x.out.ts), x.sek / 60]), [['06:18', '14:33', 495]]);
-t('odhod po več kot 16 h nima para', kratko('in 08 07:00, out 09 07:00'), ['08 07:00–…']);
+t('odhod po več kot 16 h nima para', kratko('in 08 07:00, out 09 07:00'), ['08 07:00–…', '09 …–07:00']);
+t('odhod brez prihoda ostane viden', kratko('out 08 08:00, in 08 14:25, out 08 14:34'), ['08 …–08:00', '08 14:25–14:34']);
+t('isti odhod, zapisan dvakrat, se ne šteje', kratko('in 08 07:00, out 08 15:00, out 08 15:00, out 09 07:01, out 09 07:01'), ['08 07:00–15:00', '09 …–07:01']);
+t('odhod brez prihoda nima ur', izmene(V('out 08 08:00')).map(x => x.sek), [0]);
 const zdaj = Date.now; const ob = (iso, prihod) => { Date.now = () => +new Date(iso); const s = izmenaTece({ ts: new Date(prihod).toISOString() }); Date.now = zdaj; return Math.round(s / 360) / 10; };
 t('teče isti dan po 14 h', ob('2026-12-08T21:00:00', '2026-12-08T07:00:00'), 14);
 t('teče čez polnoč po 9 h', ob('2026-12-09T01:00:00', '2026-12-08T16:00:00'), 9);
