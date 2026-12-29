@@ -1,5 +1,35 @@
 [
  {
+  "v": "5.24",
+  "d": "2026-12-29",
+  "c": "2026-12-29T04:51:58+01:00",
+  "t": [
+   "Portal se po objavi nove različice osveži sam, tudi v zavihku, ki je odprt že več dni. Med urejanjem počaka.",
+   "Cene: potrdiš in shraniš samo ceno, ki jo vidiš. Če jo je medtem spremenil kdo drug, jo portal najprej pokaže.",
+   "Cene: druga podražitev zapored ne spremeni več že obračunanih mesecev. Kopija cenika prevzame tudi cene, ki začnejo veljati pozneje.",
+   "Nov cenik stranke z datumom v prihodnje: do tega dne so na izbiro artikli starega cenika.",
+   "Preimenovan ali izbrisan artikel na starih listih ohrani težo in ceno.",
+   "Dostave: vožnja, ki jo spremeniš, prestaviš ali izbrišeš samo za en dan, ne poseže več v redno vrsto in je ne vrne na isti dan.",
+   "Prisotnost: pozabljen prihod nočne izmene se vpiše na prejšnji dan, odhod s kartice ostane, kjer je.",
+   "Prekrivanje s tablico pokaže obe različici lista eno ob drugi, tudi stranko, datum in številko, in izbrano prenese na list.",
+   "Spremni listi: količina 1.200 je tisoč dvesto tudi, ko jo prilepiš v eno samo polje.",
+   "Koš: list ali dokument, ki ga je medtem kdo obnovil, se ne izbriše. Obnovitev ne naredi dvojnika stranke ali artikla.",
+   "Dokumenti: datoteka se ne naloži v mapo, ki je ni več. Preimenovanje, premik in izbris upoštevajo, kar je medtem spremenil kdo drug.",
+   "Stroški in gorivo: popravek shrani samo polja, ki si jih spremenil. Strošek na kilogram se računa od prvega meseca vpisanih stroškov.",
+   "Računi za gorivo in slike reklamacij se odprejo tudi na počasni povezavi.",
+   "Spremni listi: prva števka količine se ne izgubi več, tudi če portal za hip zastane. Datum lahko natipkaš.",
+   "Nalaganje, ki ne uspe, je povsod prikazano enako: z razlogom in gumbom »Poskusi znova«, brez napačnih ničel.",
+   "Prisotnost: če manjka odhod, naslednji prihod začne novo izmeno in se vmesne ure ne prištejejo.",
+   "Tipkovnica: izbrano polje je vedno vidno, Tab ostane v odprtem oknu, vrstni red v ceniku prestaviš s puščicama.",
+   "Obvestila so na računalniku v spodnjem desnem kotu, na telefonu zgoraj, in počakajo, dokler je odprto okno. Starejša od dveh tednov čakajo v zvoncu.",
+   "Število, enota in datum ostanejo v isti vrsti. Robovi polj za vnos so bolj vidni.",
+   "Telefon s povečano pisavo: nič več ne sega čez rob zaslona.",
+   "Telefon: če ga zasukaš, ko je odprt obrazec, okno ne obvisi več na pol višine.",
+   "Vožnje, obvestila, potrjevanje listov in izpisi delajo tudi z več leti podatkov.",
+   "Tablica 11.17 prenese manj podatkov. C72: »Nazaj« dela tudi po neuspelem zapisu kartice."
+  ]
+ },
+ {
   "v": "5.23",
   "d": "2026-12-28",
   "c": "2026-12-28T22:56:30+01:00",

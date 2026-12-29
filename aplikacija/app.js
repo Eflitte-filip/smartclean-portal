@@ -154,13 +154,18 @@ async function loadEntries(){
   _obnovljenoIzKopije = "";
   entries = await dbJson(STORE_KEY, []); if(!Array.isArray(entries)) entries = [];
   if(_obnovljenoIzKopije){
-    var vir = _obnovljenoIzKopije;
+    var vir = _obnovljenoIzKopije; settings.polni = 0;   // kopija je lahko starejša: naslednji prenos je cel
     setTimeout(function(){ try{ toast("Podatki na napravi so bili poškodovani. Spremni listi so obnovljeni iz " + vir + "."); }catch(_){} }, 1500);
     saveEntries();   /* obnovljeno takoj zapiši kot veljavno datoteko */
   }
 }
-var _shrambaOpozorilo = 0;
-async function saveEntries(){
+/* Zapisi si sledijo; shranitve, ki čakajo na tekočega, opravi en sam (hkratna zapisa bi si delila začasno datoteko). */
+var _shrambaOpozorilo = 0, _pisanje = Promise.resolve(), _cakaZapis = null;
+function saveEntries(){
+  if(!_cakaZapis) _pisanje = _cakaZapis = _pisanje.then(function(){ _cakaZapis = null; return zapisiListe(); });
+  return _cakaZapis;
+}
+async function zapisiListe(){
   var ok = false; try{ ok = await dbWrite(STORE_KEY, JSON.stringify(entries)); }catch(e){}
   /* prej tiho: list, shranjen brez povezave, je ostal le v pomnilniku in se ob zaprtju izgubil */
   if(!ok && !shrambaZaklenjena && Date.now() - _shrambaOpozorilo > 120000){
@@ -1953,6 +1958,7 @@ function zaziviRealtime(){
   var tudiStranke = false;
   var poteg = function(d){
     if(d && (d.table === "orgs" || d.table === "articles")) tudiStranke = true;
+    if(d && d.table === "delivery_notes" && d.new && d.new.doc_date && d.new.doc_date < oknoOd()){ settings.polni = 0; _starejsi++; }   // spremenjen je starejši list
     clearTimeout(_rtTimer); _rtTimer = setTimeout(function(){ if(tudiStranke){ tudiStranke = false; osveziIzPortala(); } else potegniIzPortala(); }, 700);
   };
   rtChan = c.channel("pralnica-sync");
@@ -2282,6 +2288,7 @@ async function osveziStrankinArtikle(cid){
    Dotika se samo listov, ki so že v portalu, nikoli tistih, ki še čakajo na pošiljanje.
    Za poslane velja, kar piše v portalu — tudi teža, opombi in podatki stranke, ki se spremenijo brez časa popravka. */
 var pullTecev = false, zadnjiPoteg = 0;
+function oknoOd(){ return isoDan(new Date(+zdaj() - 180 * 864e5)); }
 function potegniIzPortala(){ return vVrsto("poteg", function(){ return prenesiListe().catch(napakaBesedilo).then(function(n){ pullTecev = false; return zabeleziUskl("p", n); }); }); }
 function glavaIzPortala(r){
   var o = r.orgs || {}, cl = o.id ? CLIENTS.find(function(c){ return c.orgUuid === o.id; }) : null, potrjen = r.potrjeno === true;
@@ -2298,13 +2305,16 @@ function prevzemiGlavo(e, r){
   pozabiPopravke(e);
   return spremenjeno;
 }
+var _starejsi = 0;   // šteje spremembe starejših listov: tista med prenosom celega arhiva zahteva še enega
 async function prenesiListe(){
   if(!portalNastavljen() || !portalAuth) return "Prijava v portal je potekla";
   if(navigator.onLine === false) return "Ni povezave";
-  pullTecev = true;
-  /* splet: na telefonu le zadnjih 180 dni (shramba brskalnika je majhna in skupna s portalom);
-     starejši listi so v portalu. Tablica (datoteke) hrani vse. */
-  var meja = SPLET ? isoDan(new Date(Date.now() - 180 * 864e5)) : "";
+  pullTecev = true; var starejsi = _starejsi;
+  /* Osvežujejo se listi zadnjih 180 dni. Splet starejših ne hrani (shramba brskalnika je majhna in skupna s portalom),
+     tablica (datoteke) hrani vse: cel arhiv prenese enkrat na dan in kadar kateri od starejših čaka na prenos. */
+  var okno = oknoOd(), vse = !SPLET && (Math.abs(Date.now() - (settings.polni || 0)) > 72e6 ||
+    !entries.some(function(e){ return e.syncedAt; }) || entries.some(function(e){ return e.syncedAt && (e.osveziIzPortala || e.postavkeZnova) && String(e.datum || "") < okno; }));
+  var meja = vse ? "" : okno;
   var vrstice = await apiVse("delivery_notes?select=id,legacy_id,doc_year,doc_seq,doc_date,created_at,total_pieces,weight_kg,transport,issued_name,opomba_stranka,opomba_evidenca,popravil,popravljeno_at,potrjeno,orgs(id,name,legal_name,address,vat_id,legacy_id)" +
     "&deleted_at=is.null" + (meja ? "&doc_date=gte." + meja : "") + "&order=doc_date.desc,id");
   if(!vrstice.length && entries.some(function(e){ return e.syncedAt; })) return "";   // prazen odgovor (npr. račun brez pravic) ne izprazni naprave
@@ -2319,7 +2329,7 @@ async function prenesiListe(){
     if(!e.syncedAt) return true;
     var r = poKljucu[e.id];
     if(!r){
-      if(e.id === editingId && meja && String(e.datum || "") < meja) return true;   // starejši od okna (splet), ravno v urejanju
+      if(meja && String(e.datum || "") < meja && (!SPLET || e.id === editingId)) return true;   // starejši od okna: na tablici ostane, na spletu le, če je ravno v urejanju
       spremenjeno = true; return false;
     }
     if(sporni && e.vSporu && !sporni[r.id]){ delete e.vSporu; spremenjeno = true; }
@@ -2356,6 +2366,7 @@ async function prenesiListe(){
     }catch(x){ napaka = napakaBesedilo(x); }
   }
   zadnjiPoteg = Date.now();
+  if(vse && !napaka && starejsi === _starejsi){ settings.polni = Date.now(); saveSettings(); }
   if(spremenjeno || idi.length){
     await saveEntries();
     if(urejaniId && editingId === urejaniId && !entryById(editingId)){ konecUrejanja(); toast("Spremni list " + (urejani ? urejani.stevilka + " " : "") + "je v portalu izbrisan"); }

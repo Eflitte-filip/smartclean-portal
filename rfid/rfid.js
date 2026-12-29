@@ -1461,10 +1461,10 @@
       back.classList.remove('show'); back.id = ''; document.removeEventListener('keydown', tipka, true);
       setTimeout(function () { back.remove(); rfNfcPoisci(); }, 180);
     }
-    // Nazaj (tipka C72 = Escape): iz prislona na seznam, s seznama zapre; med vpisom nič (kartica mora ostati prislonjena)
+    // Nazaj (tipka C72 = Escape): iz prislona na seznam, s seznama zapre; med vpisom (brez gumbov) nič, kartica mora ostati prislonjena
     function tipka(e) {
       if (modalOdprt() && document.querySelectorAll('.sc-modal-back').length > 1) return;   // potrditev nad oknom ima svojo tipko
-      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); if (S.delo) return; if (S.korak === 'prislon') seznam(); else zapri(); }
+      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); if (S.delo && !akc.children.length) return; if (S.korak === 'prislon') seznam(); else zapri(); }
       else if (e.key === 'Enter') e.preventDefault();
     }
     document.addEventListener('keydown', tipka, true);
@@ -1538,7 +1538,7 @@
       rfMostKlic('nfcZacni');
     }
     async function vpisi(uid, ponovno) {
-      var g = ++S.gen; S.delo = true; S.zeton = null; clearTimeout(S.ura);
+      var g = ++S.gen; S.delo = true; S.zeton = null; S.uid = uid; clearTimeout(S.ura);
       stanje('vpisujem', 'Vpisujem …');
       gumbi([]);
       try {
@@ -1567,8 +1567,8 @@
         gumbi([{ t: 'Nazaj', f: seznam }, { t: 'Končano', glavni: true, f: zapri }]);
       } catch (e) {
         if (g !== S.gen) return;
-        zvNapaka();
-        stanje('napaka', e.message, 'napaka');   // kartica je vpisana, žeton še ni shranjen: ponovi le shranjevanje
+        zvNapaka(); S.ponovno[S.uid] = true;   // vpisana je, a ni še nikogar: ob novem prislonu brez vprašanja
+        stanje('napaka', e.message, 'napaka');   // ponovi le shranjevanje
         gumbi([{ t: 'Nazaj', f: seznam }, { t: 'Poskusi znova', glavni: true, f: dodeli }]);
       }
     }
@@ -1793,7 +1793,7 @@
   /* ══════════ NOVA RAZLIČICA ══════════
      C72 je lahko odprt ves dan: ko je objavljena nova različica, se aplikacija naloži znova, a le, ko miruje
      (brez skeniranja, okna, rezultata in branja) — nič se ne izgubi. */
-  var RF_VER = '5.23';   // ob objavi enako kot APP_VERZIJA v portalu (prvi »v« v spremembe.json)
+  var RF_VER = '5.24';   // ob objavi enako kot APP_VERZIJA v portalu (prvi »v« v spremembe.json)
   async function rfPreveriRazlicico() {
     try {
       var r = await _izvFetch('../spremembe.json?v=' + Date.now(), { cache: 'no-store' }); if (!r.ok) return;

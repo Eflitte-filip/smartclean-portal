@@ -6,7 +6,7 @@
    ══════════════════════════════════════════════════════════════════════ */
 :root{
   --ink:#0a0a0a; --mid:rgba(10,10,10,.61); --bg:#ffffff; --surface:#ffffff; --btn-ink:#ffffff;
-  --line:rgba(10,10,10,.12); --line-strong:rgba(10,10,10,.18); --green-m:rgba(10,10,10,.06); --topbar-bg:rgba(255,255,255,.72);
+  --line:rgba(10,10,10,.12); --line-strong:rgba(10,10,10,.18); --rob-kljuk:rgba(10,10,10,.46); --green-m:rgba(10,10,10,.06); --topbar-bg:rgba(255,255,255,.72);
   --sans:'Archivo',system-ui,-apple-system,sans-serif; --wm:'Playfair Display','Georgia',serif;
   --wm-ink:#0d1f17; --wm-green:#1a6644;
   --fs-12:.75rem; --fs-13:.8125rem; --fs-14:.875rem; --fs-15:.9375rem; --fs-16:1rem; --fs-18:1.125rem; --fs-20:1.25rem;
@@ -22,7 +22,7 @@
 }
 :root[data-theme="dark"]{
   --ink:#ffffff; --mid:rgba(255,255,255,.52); --bg:#0a0a0a; --surface:#111112; --btn-ink:#0a0a0a;
-  --line:rgba(255,255,255,.09); --line-strong:rgba(255,255,255,.16); --green-m:rgba(255,255,255,.06); --topbar-bg:rgba(12,12,13,.68);
+  --line:rgba(255,255,255,.09); --line-strong:rgba(255,255,255,.16); --rob-kljuk:rgba(255,255,255,.46); --green-m:rgba(255,255,255,.06); --topbar-bg:rgba(12,12,13,.68);
   --wm-ink:#e8f1eb; --wm-green:#6ed3a1;
   --shadow-sm:0 1px 3px rgba(0,0,0,.45); --shadow:0 20px 50px rgba(0,0,0,.5); --shadow-lg:0 24px 64px rgba(0,0,0,.6);
   --st-warn:#d8b24a; --st-bad:#e0857a; --st-ok-ink:#6ed3a1; --st-warn-ink:#d8b24a; --st-bad-ink:#e0857a;
@@ -113,7 +113,9 @@ html.sc-booting,html.sc-booting body{overflow:hidden!important;}
 .seg-b.on{background:var(--seg-on);color:var(--ink);box-shadow:var(--shadow-sm);}
 .chev{color:var(--mid);font-size:1.25rem;font-weight:400;line-height:1;flex:none;}
 .kopije{display:flex;align-items:center;gap:12px;min-height:44px;font-size:var(--fs-15);cursor:pointer;}
-.kopije input{width:20px;height:20px;flex:none;accent-color:var(--ink);}
+.kopije input{-webkit-appearance:none;appearance:none;position:relative;flex:none;width:20px;height:20px;margin:0;border:1.5px solid var(--rob-kljuk);border-radius:var(--r-xs);background:var(--surface);cursor:pointer;transition:background-color .15s,border-color .15s;}
+.kopije input:checked{background:var(--ink);border-color:var(--ink);}
+.kopije input:checked::after{content:"";position:absolute;left:5.7px;top:2.4px;width:5.6px;height:9.8px;border:solid var(--surface);border-width:0 1.6px 1.6px 0;transform:rotate(45deg);}
 
 /* ── prijava: naslovnica s svilo + obrazec (kot v portalu) ── */
 .auth{position:fixed;top:0;right:0;bottom:0;left:0;z-index:50;display:flex;flex-direction:column;background:var(--bg);overflow:auto;overscroll-behavior:contain;}
