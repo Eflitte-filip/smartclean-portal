@@ -1,5 +1,23 @@
 [
  {
+  "v": "5.25",
+  "d": "2026-12-29",
+  "c": "2026-12-29T08:59:09+01:00",
+  "t": [
+   "Popravek s tablice na listu, ki je bil medtem potrjen, se ne izgubi več. V portalu počaka kot prekrivanje z oznako »potrjen«.",
+   "Dotik zraven odprtega izbirnika, menija ali obvestil ga samo zapre. Vrstica ali gumb pod njim se ne sproži, tudi pri vozniku in na C72.",
+   "Dolgi dokumenti (Evidenca kg, Osnova za račun) so razdeljeni na strani z glavo tabele. Vsota ostane na zadnji strani.",
+   "Tiskanje iz Safarija je v pravem merilu in brez prazne strani.",
+   "Dostave: naslov postanka je viden v celoti, tudi kadar ima opombo.",
+   "Koš spremnih listov pred dokončnim izbrisom pove, kateri list gre. Številka ostane v dnevniku.",
+   "Dnevnik zapiše tudi razveljavitve, nove in preimenovane zaposlene ter preimenovan cenik.",
+   "Vloge: ob začasni napaki pri zagonu veljajo zadnje znane pravice.",
+   "Gumbi, ki jih vloga ne dovoljuje, so skriti tudi v Dokumentih in v oknu stranke. Dokumenti na počasni povezavi pokažejo, da se nalagajo.",
+   "Safari na Macu: prazno polje za datum je prazno in ne kaže današnjega dne.",
+   "Voznik 1.5: telefon počez pokaže postaje in zemljevid eno ob drugem, polje za opombo ima več vrstic."
+  ]
+ },
+ {
   "v": "5.24",
   "d": "2026-12-29",
   "c": "2026-12-29T04:51:58+01:00",

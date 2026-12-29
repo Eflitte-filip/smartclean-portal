@@ -534,7 +534,14 @@
   function kiosk() { try { return !!(window.ScRfid && typeof window.ScRfid.kiosk === 'function' && window.ScRfid.kiosk()); } catch (e) { return false; } }
   function zapriMeni() { var m = document.querySelector('.dk-meni'); if (m) m.remove(); $('jaz').setAttribute('aria-expanded', 'false'); document.removeEventListener('pointerdown', meniZunaj, true); document.removeEventListener('keydown', meniTipka, true); }
   function meniTipka(e) { if (e.key === 'Escape') { e.stopPropagation(); zapriMeni(); } }   // tudi tipka Nazaj na C72
-  function meniZunaj(e) { var m = document.querySelector('.dk-meni'); if (m && !m.contains(e.target) && !$('jaz').contains(e.target)) zapriMeni(); }
+  // dotik ob odprtem meniju ga le zapre: gumba pod prstom ne sproži
+  function meniZunaj(e) {
+    var m = document.querySelector('.dk-meni'); if (!m || m.contains(e.target) || $('jaz').contains(e.target)) return;
+    zapriMeni();
+    var konec = function () { document.removeEventListener('click', pozri, true); document.removeEventListener('pointerdown', konec, true); };
+    var pozri = function (k) { konec(); if (k.detail) { k.preventDefault(); k.stopPropagation(); } };
+    document.addEventListener('click', pozri, true); document.addEventListener('pointerdown', konec, true);
+  }
   function meni() {
     if (document.querySelector('.dk-meni')) { zapriMeni(); return; }
     var it = [['zamenjaj', 'Zamenjaj osebo'], ['tema', temaJe() === 'dark' ? 'Svetla tema' : 'Temna tema'], ['zvok', ZV.vkl ? 'Izklopi zvok' : 'Vklopi zvok'], ['varcno', rfaVarcno() ? 'Polni prikaz' : 'Varčni prikaz']];
@@ -1281,7 +1288,7 @@
     "body{margin:0;background:#e9edeb;color:#0a0a0a;font-family:'Archivo',system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;-webkit-print-color-adjust:exact;print-color-adjust:exact}" +
     '.a4{position:relative;padding:12mm 12mm 14mm;color:#0a0a0a;background:#fff;min-height:297mm;break-after:page}' +
     '.a4:last-child{break-after:auto}.a4+.a4{margin-top:14px}' +
-    '@media print{html,body{background:#fff}.a4{min-height:0}.a4+.a4{margin-top:0}}' +
+    '@media print{html,body{background:#fff}.a4{width:210mm;min-height:0}.a4+.a4{margin-top:0}}' +
     '.sc-head{display:flex;justify-content:space-between;align-items:flex-end;gap:16px;margin-bottom:18px;padding-bottom:14px;border-bottom:1.5px solid #0a0a0a}' +
     ".sc-wm{font-family:'Playfair Display',serif;font-weight:700;letter-spacing:-.03em;line-height:.9;font-size:32px;color:#0d1f17;white-space:nowrap}" +
     '.sc-wm span{color:#1a6644}' +
@@ -1793,7 +1800,7 @@
   /* ══════════ NOVA RAZLIČICA ══════════
      C72 je lahko odprt ves dan: ko je objavljena nova različica, se aplikacija naloži znova, a le, ko miruje
      (brez skeniranja, okna, rezultata in branja) — nič se ne izgubi. */
-  var RF_VER = '5.24';   // ob objavi enako kot APP_VERZIJA v portalu (prvi »v« v spremembe.json)
+  var RF_VER = '5.25';   // ob objavi enako kot APP_VERZIJA v portalu (prvi »v« v spremembe.json)
   async function rfPreveriRazlicico() {
     try {
       var r = await _izvFetch('../spremembe.json?v=' + Date.now(), { cache: 'no-store' }); if (!r.ok) return;
