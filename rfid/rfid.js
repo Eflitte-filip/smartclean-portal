@@ -313,7 +313,8 @@
     function straza(e) {
       if (!e.isTrusted || !e.detail) return;   // tipkovnica in skripte
       var p = e.target && e.target.closest ? e.target.closest(PLAST) : null, zdaj = performance.now(), cas = e.timeStamp > zdaj - 5000 && e.timeStamp <= zdaj ? e.timeStamp : zdaj;   // čas dotika, ne obdelave
-      var prej = !!zadnji && zadnji.p !== p && (cas - zadnji.t < 400 || zapira(zadnji.p)) && Math.abs(e.clientX - zadnji.x) < 24 && Math.abs(e.clientY - zadnji.y) < 24;
+      var stevilka = !!p && !!e.target.closest('.rfa-pin-tipke');   // namenski dotik številke pride pozneje kot dvojni
+      var prej = !!zadnji && zadnji.p !== p && (stevilka ? cas - zadnji.t < 230 : cas - zadnji.t < 400 || zapira(zadnji.p)) && Math.abs(e.clientX - zadnji.x) < 24 && Math.abs(e.clientY - zadnji.y) < 24;
       if (e.type === 'mousedown') zavrnjen = prej; else { prej = prej || zavrnjen; zavrnjen = false; if (!prej) zadnji = { p: p, t: cas, x: e.clientX, y: e.clientY }; }
       if (prej) { e.preventDefault(); e.stopPropagation(); }
     }
@@ -1851,7 +1852,7 @@
   /* ══════════ NOVA RAZLIČICA ══════════
      C72 je lahko odprt ves dan: ko je objavljena nova različica, se aplikacija naloži znova, a le, ko miruje
      (brez skeniranja, okna, rezultata in branja) — nič se ne izgubi. */
-  var RF_VER = '5.27';   // ob objavi enako kot APP_VERZIJA v portalu (prvi »v« v spremembe.json)
+  var RF_VER = '5.28';   // ob objavi enako kot APP_VERZIJA v portalu (prvi »v« v spremembe.json)
   async function rfPreveriRazlicico() {
     try {
       var r = await _izvFetch('../spremembe.json?v=' + Date.now(), { cache: 'no-store' }); if (!r.ok) return;

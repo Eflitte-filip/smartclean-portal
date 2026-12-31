@@ -1,5 +1,22 @@
 [
  {
+  "v": "5.28",
+  "d": "2026-12-31",
+  "c": "2026-12-31T16:48:37+01:00",
+  "t": [
+   "Gumb Nazaj v brskalniku se vrne na prejšnji razdelek in na isto mesto. Prej je zapustil portal.",
+   "Vnos ur: ure, vpisane takoj po puščici za dan, gredo na pravi dan. Listanje po dnevih je hitrejše.",
+   "Popravek spremnega lista se shrani tudi, če začneš, preden se naložijo artikli, ali takoj po prejšnji shranitvi.",
+   "Okno stranke, Prisotnost in dodajanje stranke so na počasni povezavi nekajkrat hitrejši.",
+   "Vsebina se po odprtju razdelka ne premakne več, zato klik ne zgreši. To je bilo moteče predvsem v Prisotnosti.",
+   "Klik na stranko ali spremni list velja tudi, če se seznam med nalaganjem osveži. Prej se okno včasih ni odprlo.",
+   "Zapiranje okna med shranjevanjem ne sprašuje več. Okno se zapre, ko je shranjeno.",
+   "Zelo dolgo ime artikla v PDF ne sega več v ceno.",
+   "Tablica 11.21: količina, vtipkana takoj po dotiku artikla, se ne izgubi. Dolg natisnjen list ima številko na vsaki strani.",
+   "Voznik 1.8: gumb Nazaj na telefonu zapre odprto okno, aplikacija ostane odprta."
+  ]
+ },
+ {
   "v": "5.27",
   "d": "2026-12-31",
   "c": "2026-12-31T13:00:58+01:00",

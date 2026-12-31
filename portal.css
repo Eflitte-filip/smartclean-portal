@@ -1591,6 +1591,7 @@ html[data-view="grid"] .lcell:not(.open) .row-pct{display:none;}
 }
 /* odprto okno ali meni ima prednost: obvestilo počaka, da se zapre */
 .obv-wrap{transition:opacity .2s ease,translate .28s var(--gib,ease);}
+body.meni-odprt :is(.nov-plav,.arh-izbira){opacity:0;visibility:hidden;pointer-events:none;transition:opacity .16s ease,visibility 0s .16s;}   /* odprt meni je čez celo stran */
 body:is(.meni-odprt,:has(> .okno-back,> .sc-modal-back,> .dok-lb)) .obv-wrap{opacity:0;visibility:hidden;transition:opacity .16s ease,visibility 0s .16s;}
 .obv-card{pointer-events:auto;background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);box-shadow:var(--shadow-lg);padding:16px 14px 16px 18px;display:flex;gap:14px;align-items:flex-start;animation:obvIn .26s var(--gib,ease);}
 @keyframes obvIn{from{opacity:0;transform:translateY(var(--obv-y,-8px));}to{opacity:1;transform:none;}}
@@ -4726,6 +4727,9 @@ html.sc-sam:has(.okno-back.show) #sc-vrh,html.sc-sam:has(.sc-modal-back.show) #s
 .v5 .ur-grid.nl-2.rekl-ak{grid-template-columns:minmax(0,2fr) minmax(0,1fr);}
 @media(max-width:560px){ .v5 .adm-save{flex-direction:column;align-items:stretch;gap:8px;} .v5 .adm-save .btn{width:100%;} .v5 .adm-save .msg:not(.show){display:none;} }
 @media(max-width:560px){ .v5 #prisDatum,.v5 .pris-datum :is(input[type=date],input[type=month],.cs-trigger){height:var(--ctrl-h);} .v5 .pris-datum .pris-nav{width:var(--ctrl-h);height:var(--ctrl-h);} }
+/* izbirnik se odpre ob dotiku polja, ikona le vzame prostor; na ozkih telefonih mora ob gumbu »Danes« ostati mesec izpisan cel */
+@media(max-width:560px){ .v5 .pris-datum input::-webkit-calendar-picker-indicator{display:none;} }
+@media(max-width:400px){ .v5 .pris-evid .pris-datum{gap:5px;} .v5 .pris-evid #prisDatum,.v5 .pris-evid .pris-datum .cs-trigger{padding-inline:8px;} .v5 .pris-evid .pris-datum .dat-danes{padding-inline:11px;} }
 @media(min-width:360px) and (max-width:560px){ .v5 .art-r-acts{margin-right:-14px;} .v5 .art-r-acts > *,.v5 .art-row .art-r-acts > .art-grip{width:44px;height:44px;margin:-4px 0;} }
 @media(pointer:coarse) and (min-width:561px){ .v5 :is(.art-thead,.art-row){grid-template-columns:52px minmax(0,1fr) 76px 64px 132px;} .v5 .art-r-acts > *{width:44px;height:44px;} .v5 .ur-dv-ok{min-height:44px;} }
 /* zelo dolgo ime brez presledka se prelomi, sicer razširi okno ali tabelo */

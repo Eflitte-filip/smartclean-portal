@@ -685,7 +685,7 @@ html.sc-sam.sc-pod-uro[data-theme="light"] #sc-vrh{background:#0a0a0a;}
    Podatki ostanejo v istih ključih kot v prejšnjih različicah (pralnica:*),
    zato posodobitev ne izgubi ničesar.
    ══════════════════════════════════════════════════════════════════════ */
-var VARIANTA = "tablica", APP_VERZIJA = "11.20";
+var VARIANTA = "tablica", APP_VERZIJA = "11.21";
 var DOK_BIZ = ["BSMART d.o.o.", "Škalska cesta 6, 3210 Slovenske Konjice", "+386 41 209 676", "+386 68 693 988", "blanka.kovacic1@gmail.com"];
 var PRIVZETI_PORTAL = "https://anrhtgbckxrccnafcmsz.supabase.co";
 var PRIVZETI_KLJUC = "sb_publishable_LYMbUOYW2IFz4NxgvjXLOg_PJ2-qpS4";   // javni ključ (RLS varuje podatke)
@@ -1145,7 +1145,8 @@ document.querySelectorAll(".okno-back").forEach(function(back){
   function straza(e){
     if(!e.isTrusted || !e.detail) return;   // tipkovnica in skripte
     var p = e.target && e.target.closest ? e.target.closest(PLAST) : null, zdaj = performance.now(), cas = e.timeStamp > zdaj - 5000 && e.timeStamp <= zdaj ? e.timeStamp : zdaj;   // čas dotika, ne obdelave
-    var prej = !!zadnji && zadnji.p !== p && (cas - zadnji.t < 400 || zapira(zadnji.p)) && Math.abs(e.clientX - zadnji.x) < 24 && Math.abs(e.clientY - zadnji.y) < 24;
+    var stevilka = !!p && !!e.target.closest("#kpGrid,.pin-pad");   // prva številka je lahko prav tam, kjer je bil artikel: namenski dotik pride pozneje kot dvojni
+    var prej = !!zadnji && zadnji.p !== p && (stevilka ? cas - zadnji.t < 230 : cas - zadnji.t < 400 || zapira(zadnji.p)) && Math.abs(e.clientX - zadnji.x) < 24 && Math.abs(e.clientY - zadnji.y) < 24;
     if(e.type === "mousedown") zavrnjen = prej; else { prej = prej || zavrnjen; zavrnjen = false; if(!prej) zadnji = { p: p, t: cas, x: e.clientX, y: e.clientY }; }
     if(prej){ e.preventDefault(); e.stopPropagation(); }
   }
@@ -1266,7 +1267,7 @@ function preberiPopravek(){
   if(!aktivniEmail || !LS) return null;
   try{
     var o = JSON.parse(localStorage.getItem(popravekKljuc()) || "null"), e = o && entryById(o.id);
-    return e && Date.now() - (o.t || 0) < OSNUTEK_MS && (e.popravljeno_at || null) === o.osn ? o : null;
+    return e && Date.now() - (o.t || 0) < OSNUTEK_MS && istiCas(e.popravljeno_at, o.osn) ? o : null;
   }catch(e){ return null; }
 }
 function uporabiOsnutek(o){
@@ -1835,6 +1836,7 @@ var DOK_CSS = "@page{size:A4;margin:0}" +
   "table.sc-table td.an{color:#0a0a0a;font-weight:600;text-align:left}" +
   "table.sc-table td.qty{text-align:right;font-weight:700;white-space:nowrap;color:#0a0a0a}" +
   "table.sc-table tr.sk td,table.sc-table tr.sk2 td{border-bottom:none;font-weight:700}table.sc-table tr.sk td{border-top:2px solid #0a0a0a;padding-top:8px}table.sc-table tr.sk2 td{padding-top:2px}" +
+  ".sc-nad{margin-bottom:10px;font-size:11px;line-height:1.2;font-weight:600;color:#666}.sc-nad+table.sc-table{margin-top:0}" +
   ".sc-note{margin-top:10px;padding:8px 12px;border:1px solid #ddd;border-radius:8px;font-size:12px;white-space:pre-wrap}";
 function dokGlavaHtml(){ return '<div class="sc-head"><div class="sc-wm">Smart<span>Clean</span></div><div class="sc-biz">' + DOK_BIZ.map(esc).join("<br>") + '</div></div>'; }
 function dokHtml(naslov, telesa){
@@ -1849,19 +1851,27 @@ function listTelo(e){
   var naziv = e.strankaPodjetje || e.strankaNaziv || "—";
   var nazivSek = (e.strankaPodjetje && e.strankaNaziv && e.strankaNaziv !== e.strankaPodjetje) ? e.strankaNaziv : "";
   var post = e.postavke || [];
-  var rows = post.length ? post.map(function(p){ return '<tr><td class="an">' + esc(p.naziv) + '</td><td class="qty">' + stevilo(p.kosov) + '</td></tr>'; }).join("")
-                         : '<tr><td class="an" colspan="2" style="color:#888">Ni postavk</td></tr>';
+  var vr = post.map(function(p){ return '<tr><td class="an">' + esc(p.naziv) + '</td><td class="qty">' + stevilo(p.kosov) + '</td></tr>'; }), rows = "";
   var izdal = e.izdal ? " &nbsp;·&nbsp; Izdal: " + esc(e.izdal) : "";
   var prevoz = " &nbsp;·&nbsp; " + (e.prevoz === "izredni" ? "Izredni prevoz" : "Redni prevoz");
   var imaKg = e.kg !== "" && e.kg != null && Number(e.kg) > 0;
   if(post.length) rows += '<tr class="sk"><td class="an">Skupaj</td><td class="qty">' + stevilo(vsotaKosov(post)) + '</td></tr>';
   if(imaKg) rows += '<tr class="' + (post.length ? "sk2" : "sk") + '"><td class="an">Teža perila</td><td class="qty">' + tezaFmt(e.kg) + '</td></tr>';
   var opomba = e.opombaStranka ? '<div class="sc-note"><b>Opomba:</b> ' + esc(e.opombaStranka) + '</div>' : "";   // interna opomba se NE tiska
+  var glavaT = '<table class="sc-table"><thead><tr><th class="l">Naziv artikla</th><th>Kosov</th></tr></thead><tbody>', prej = "";
+  /* Kar ne gre na A4, se nadaljuje na naslednjem listu, z oznako in glavo tabele; zadnji dve vrstici ostaneta pri vsoti (kot v portalu).
+     Višine v px: vrstica 25, vsoti 49, pod glavo tabele je na prvi strani 710, na nadaljevanju 980. */
+  var dno = 49 + (opomba ? 28 + 14 * String(e.opombaStranka).split("\n").reduce(function(n, v){ return n + Math.max(1, Math.ceil(v.length / 95)); }, 0) : 0), prostor = 710;
+  while(vr.length > 2 && vr.length * 25 + dno > prostor){
+    prej += glavaT + vr.splice(0, Math.min(Math.floor(prostor / 25), vr.length - 2)).join("") + '</tbody></table></div><div class="a4"><div class="sc-nad">Spremni list ' + esc(e.stevilka) + ' — nadaljevanje</div>';
+    prostor = 980;
+  }
+  rows = (post.length ? vr.join("") : '<tr><td class="an" colspan="2" style="color:#888">Ni postavk</td></tr>') + rows;
   return '<div class="sc-box sc-num"><span>Št. spremnega lista: <b>' + esc(e.stevilka) + '</b></span></div>' +
     '<div class="sc-box sc-client"><div class="cl"><div class="sc-oz">Naročnik storitve</div><div class="cname">' + esc(naziv) + '</div>' +
     [nazivSek, e.strankaNaslov].filter(Boolean).map(function(v){ return '<div class="sc-addr">' + esc(v) + '</div>'; }).join("") +
     '<div class="sc-dates">Oddaja: ' + fmtDateHuman(e.datum) + izdal + prevoz + '</div></div><div class="sc-sign">Podpis</div></div>' +
-    '<table class="sc-table"><thead><tr><th class="l">Naziv artikla</th><th>Kosov</th></tr></thead><tbody>' + rows + '</tbody></table>' + opomba;
+    prej + glavaT + rows + '</tbody></table>' + opomba;
 }
 function dokZaListe(arr, izvodov){
   var t = []; arr.forEach(function(e){ for(var i = 0; i < izvodov; i++) t.push(listTelo(e)); });

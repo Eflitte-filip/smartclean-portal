@@ -47,7 +47,15 @@
   }
   var DPDF_VRSTA = 26 * PT;   // td: 15 px + 2 × 5 px + 1 px črta
   function dpdfTabVrsta(doc, y, celice) {   // c.v = velikost pisave v px (privzeto 10)
-    celice.forEach(function (c) { var fs = (c.v || 10) * PT; doc.text(c.x, dpdfOsnova(y + 5 * PT, fs, 15 * PT), c.t, { size: fs, weight: c.w || 400, bold: c.w === 700, align: c.align || 'left', color: DPDF.INK }); });
+    var slog = function (c) { return { size: (c.v || 10) * PT, weight: c.w || 400, bold: c.w === 700, align: c.align || 'left', color: DPDF.INK }; };
+    celice.forEach(function (c, i) {
+      var o = slog(c), t = c.t, n = celice[i + 1];
+      if (o.align === 'left' && n && n.align === 'right') {   // predolgo ime ne sme v naslednji stolpec
+        var sir = n.x - doc.width(n.t, slog(n).size, slog(n)) - 8 * PT - c.x;
+        if (doc.width(t, o.size, o) > sir) { do t = t.slice(0, -1); while (t && doc.width(t + '…', o.size, o) > sir); t = t.trim() + '…'; }
+      }
+      doc.text(c.x, dpdfOsnova(y + 5 * PT, o.size, 15 * PT), t, o);
+    });
     var yl = y + 25 * PT;
     doc.line(DPDF.M, yl + 0.37, doc.W - DPDF.M, yl + 0.37, { width: 1 * PT, color: DPDF.CRTA });
     return yl + 1 * PT;
