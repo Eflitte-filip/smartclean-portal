@@ -18,7 +18,8 @@
 //   3) idempotenca: (terminal_id, nonce) že obstaja → { ok:false, error:"duplicate" },
 //   4) poišče zaposlenega po employees.card_token → sicer { ok:false, error:"unknown_card" },
 //   5) določi type (in/out) iz zadnjega dogodka zaposlenega
-//      (odhod le v istem dnevu do 16 h ali naslednji dan do 12 h po prihodu; sicer nov prihod),
+//      (odhod le v istem dnevu do 16 h ali naslednji dan do 12 h po prihodu; sicer nov prihod);
+//      zapoznel žig, za katerega so bile ure medtem vpisane ročno, se ne zapiše → { ok:false, error:"rocno" },
 //   6) zapiše att_events s STREŽNIŠKIM časom (ts = now()),
 //   7) vse prek service_role (obide RLS).
 //
@@ -141,19 +142,42 @@ Deno.serve(async (req) => {
     .eq("card_token", card_token)
     .maybeSingle();
   if (emp.error) return json({ ok: false, error: "db_error" }, 500);
+  const kdaj = (leto?: "numeric") => {
+    const d = new Date(tsIso), lj = { timeZone: "Europe/Ljubljana" } as const;
+    return d.toLocaleDateString("sl-SI", { ...lj, day: "numeric", month: "numeric", year: leto }) + " ob " +
+      d.toLocaleTimeString("sl-SI", { ...lj, hour: "2-digit", minute: "2-digit" });
+  };
   // Žig, ki je čakal brez povezave in ga zdaj ni komu pripisati, ne sme tiho izginiti: skrbniki dobijo obvestilo v portalu
   const zavrni = async (ime: string | null) => {
     if (tsIso) try {
       const { data: komu } = await sb.from("profiles").select("id").eq("super_admin", true).eq("active", true);
-      const kdaj = new Date(tsIso), lj = { timeZone: "Europe/Ljubljana" } as const;
-      const sporocilo = (ime ? ime + " (neaktiven)" : "Kartica ni vpisana") + " · " +
-        kdaj.toLocaleDateString("sl-SI", { ...lj, day: "numeric", month: "numeric" }) + " ob " +
-        kdaj.toLocaleTimeString("sl-SI", { ...lj, hour: "2-digit", minute: "2-digit" });
+      const sporocilo = (ime ? ime + " (neaktiven)" : "Kartica ni vpisana") + " · " + kdaj();
       if (komu?.length) await sb.from("obvestila").insert(komu.map((p: { id: string }) => ({ naslov: "Kartica zavrnjena", sporocilo, prejemnik: p.id, tip: "toast" })));
     } catch (e) { console.error("obvestilo", e); }
     return json({ ok: false, error: "unknown_card" }, 200);
   };
   if (!emp.data || emp.data.org_id !== t.data.org_id) return await zavrni(null);
+
+  // Terminal je bil brez povezave, medtem pa je nekdo ure vpisal ročno: žig do ene ure stran od takega vpisa je isti
+  // prihod ali odhod in velja ročni vpis. Sicer bi 6:03 zaključil izmeno, vpisano od 6:00, in osem ur bi postalo tri minute.
+  if (tsIso) {
+    const t0 = Date.parse(tsIso), ura = 3600 * 1000;
+    const rocni = await sb
+      .from("att_events")
+      .select("id")
+      .eq("employee_id", emp.data.id)
+      .eq("source", "manual")
+      .gt("created_at", tsIso)
+      .gte("ts", new Date(t0 - ura).toISOString())
+      .lte("ts", new Date(t0 + ura).toISOString())
+      .limit(1);
+    if (rocni.error) return json({ ok: false, error: "db_error" }, 500);
+    if (rocni.data.length) {
+      const { error } = await sb.from("audit_log").insert({ kdo_ime: "Terminal", razdelek: "Prisotnost", akcija: "Žig ni upoštevan", opis: emp.data.ime + " · " + kdaj("numeric") + " · ure so vpisane ročno" });
+      if (error) console.error("dnevnik", error);
+      return json({ ok: false, error: "rocno" }, 200);
+    }
+  }
 
   // 5) določi type (in/out) iz zadnjega dogodka zaposlenega
   const zadnji = await sb

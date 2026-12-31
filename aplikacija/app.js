@@ -461,6 +461,19 @@ document.querySelectorAll(".okno-back").forEach(function(back){
   back.querySelectorAll("[data-zapri]").forEach(function(b){ b.addEventListener("click", function(){ zapriOkno(back.id); }); });
 });
 
+/* Dvojni dotik: drugi na istem mestu (v 400 ms) ne velja, če je tam medtem druga plast, ker se je okno odprlo ali zaprlo. */
+(function(){
+  var PLAST = ".okno-back,.sc-modal-back,.pin", zavrnjen = false, zadnji = null;
+  function straza(e){
+    if(!e.isTrusted || !e.detail) return;   // tipkovnica in skripte
+    var p = e.target && e.target.closest ? e.target.closest(PLAST) : null, zdaj = performance.now(), cas = e.timeStamp > zdaj - 5000 && e.timeStamp <= zdaj ? e.timeStamp : zdaj;   // čas dotika, ne obdelave
+    var prej = !!zadnji && zadnji.p !== p && cas - zadnji.t < 400 && Math.abs(e.clientX - zadnji.x) < 24 && Math.abs(e.clientY - zadnji.y) < 24;
+    if(e.type === "mousedown") zavrnjen = prej; else { prej = prej || zavrnjen; zavrnjen = false; if(!prej) zadnji = { p: p, t: cas, x: e.clientX, y: e.clientY }; }
+    if(prej){ e.preventDefault(); e.stopPropagation(); }
+  }
+  document.addEventListener("mousedown", straza, true); document.addEventListener("click", straza, true);
+})();
+
 /* ── potrditev: kot potrdiModal v portalu ── */
 var _ptDa = null, _ptNe = null, _ptFokus = null;
 function askConfirm(naslov, sporocilo, gumbDa, onYes, nevarno, gumbNe, izvor, onNe){
@@ -984,7 +997,7 @@ async function saveEdit(){
   if(e.saved) savePdfs(e);
   var st = e.stevilka;
   konecUrejanja(); osveziVse(); naVrh();
-  toast("Spremni list " + st + (potrjen ? " je medtem potrjen. Popravek čaka v portalu." : " je shranjen"));
+  toast("Spremni list " + st + (potrjen ? " je medtem potrjen. Popravek bo počakal v portalu." : " je shranjen"));
   syncPush();
 }
 $("pocistiBtn").onclick = function(){ if(editingId) cancelEdit(); else zavrziVnos(); };

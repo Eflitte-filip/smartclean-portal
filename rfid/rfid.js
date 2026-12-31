@@ -26,9 +26,36 @@
     return povZeton(vir, opt).then(function (o) {
       if (!o) { povNapaka(); throw new TypeError('Failed to fetch'); }
       var visi = setTimeout(povMeri, 6000);
-      return _izvFetch(vir, Object.assign({ cache: 'no-store' }, o)).then(function (r) { clearTimeout(visi); if (POV.stanje === 'ni' || POV.stanje === 'povezujem') povNazaj(); return r; },
+      return _izvFetch(vir, Object.assign({ cache: 'no-store' }, o)).then(function (r) { clearTimeout(visi); if (POV.stanje === 'ni' || POV.stanje === 'povezujem') povNazaj(); return povOdgovor(vir, o, r); },
         function (e) { clearTimeout(visi); if (!(e && e.name === 'AbortError')) povNapaka(); throw e; });
     });
+  }
+  // Ura naprave se lahko razlikuje od strežnikove. Rok žetona zato velja po uri naprave (knjižnica ga izračuna sama, kadar v odgovoru
+  // ne piše), zahteva, ki jo strežnik zavrne zaradi poteklega žetona, pa gre enkrat znova z novim: izvedena ni bila, zato tudi pisanje.
+  var _povNov = null;
+  function povNovZeton(star) {
+    if (!_povNov) {
+      var spusti = function () { _povNov = null; };
+      _povNov = sb.auth.getSession().then(function (s) {
+        var z = s && s.data && s.data.session && s.data.session.access_token; if (z && z !== star) return z;
+        return sb.auth.refreshSession().then(function (n) { return n && n.data && n.data.session && n.data.session.access_token; });
+      });
+      _povNov.then(spusti, spusti);
+    }
+    return _povNov;
+  }
+  function povOdgovor(vir, opt, r) {
+    var u = String((vir && vir.url) || vir || ''); if (!cfg.url || u.indexOf(cfg.url) !== 0) return r;
+    if (/\/auth\/v1\/(token|verify)\b/.test(u)) {
+      return !r.ok ? r : r.clone().json().then(function (j) {
+        if (!j || !j.expires_in || !j.expires_at) return r;
+        delete j.expires_at; return new Response(JSON.stringify(j), { status: r.status, headers: { 'Content-Type': 'application/json' } });
+      }).catch(function () { return r; });
+    }
+    if (r.status !== 401 || u.indexOf('/auth/v1/') >= 0 || !opt || !opt.headers) return r;
+    var gl = new Headers(opt.headers), star = (gl.get('Authorization') || '').replace('Bearer ', ''); if (!star || star === cfg.key) return r;
+    return povNovZeton(star).then(function (z) { return z && z !== star ? (gl.set('Authorization', 'Bearer ' + z), true) : false; }, function () { return false; })
+      .then(function (znova) { return znova ? _izvFetch(vir, Object.assign({}, opt, { headers: gl })) : r; });
   }
   // Žeton velja uro. Če se brez povezave ni mogel osvežiti, bi supabase zahtevo poslal z javnim ključem in baza bi odgovorila
   // »ni dovoljenja« — oseba bi bila sredi dela vržena ven. Zato: poskusi osvežiti zdaj; brez žetona je to izpad (null), ne zavrnitev.
@@ -279,6 +306,18 @@
 
   function potrdiModal(o) { return modal(o, false); }
   function vnesiModal(o) { return modal(o, true); }
+  // Dvojni dotik: drugi na istem mestu (v 400 ms) ne velja, če je tam medtem druga plast, ker se je okno odprlo ali zaprlo.
+  (function () {
+    var PLAST = '.sc-modal-back,.rfa-pin', zavrnjen = false, zadnji = null;
+    function straza(e) {
+      if (!e.isTrusted || !e.detail) return;   // tipkovnica in skripte
+      var p = e.target && e.target.closest ? e.target.closest(PLAST) : null, zdaj = performance.now(), cas = e.timeStamp > zdaj - 5000 && e.timeStamp <= zdaj ? e.timeStamp : zdaj;   // čas dotika, ne obdelave
+      var prej = !!zadnji && zadnji.p !== p && cas - zadnji.t < 400 && Math.abs(e.clientX - zadnji.x) < 24 && Math.abs(e.clientY - zadnji.y) < 24;
+      if (e.type === 'mousedown') zavrnjen = prej; else { prej = prej || zavrnjen; zavrnjen = false; if (!prej) zadnji = { p: p, t: cas, x: e.clientX, y: e.clientY }; }
+      if (prej) { e.preventDefault(); e.stopPropagation(); }
+    }
+    document.addEventListener('mousedown', straza, true); document.addEventListener('click', straza, true);
+  })();
   function modalOdprt() { return !!document.querySelector('.sc-modal-back, .rfa-pin'); }
 
   // ── tema (sistemski pasovi v aplikaciji sledijo) ──
@@ -593,6 +632,7 @@
       if (s.izlocene && typeof s.izlocene === 'object') RF.izlocene = s.izlocene;
       if (Array.isArray(s.odlozeni)) RF.odlozeni = s.odlozeni.filter(function (e) { return /^[0-9A-F]{8,64}$/.test(e); });
       RF.cas = nov && +s.cas || Date.now();
+      if (nov && s.izgubljen && Array.isArray(s.izgubljen.epcs)) RF.izgubljen = s.izgubljen;
     }
   })();
   var RF_NACINI = [['oddaja', 'Oddaja'], ['prevzem', 'Prevzem'], ['oznaci', 'Označi'], ['poisci', 'Poišči']];
@@ -604,7 +644,7 @@
   // čitalec kot tipkovnica: le čista številka (24+ šestnajstiških znakov, cele besede po 4) — »EPC:…«, pol številke ali dve skupaj ne
   function rfEpcVnos(s) { var e = String(s || '').replace(/\s+/g, ''); return /^[0-9A-Fa-f]+$/.test(e) && e.length >= 24 && e.length <= 64 && e.length % 4 === 0 ? e.toUpperCase() : null; }
   function rfKljuc() { try { return crypto.randomUUID(); } catch (e) { return 'xxxxxxxx-xxxx-4xxx-8xxx-xxxxxxxxxxxx'.replace(/x/g, function () { return (Math.random() * 16 | 0).toString(16); }); } }
-  function rfShrani() { LS.pisi('sc-rfa-sken', { sken: RF.sken, kljuc: RF.kljuc, izlocene: RF.izlocene, odlozeni: RF.odlozeni, cas: RF.cas }); }
+  function rfShrani() { LS.pisi('sc-rfa-sken', { sken: RF.sken, kljuc: RF.kljuc, izlocene: RF.izlocene, odlozeni: RF.odlozeni, izgubljen: RF.izgubljen, cas: RF.cas }); }
   function rfShraniOznaci() { LS.pisi('sc-rfa-oznaci', RF.org ? { org: RF.org, art: RF.art, cas: Date.now() } : null); }
   // stranka in artikel za Označi veljata 8 ur od zadnje uporabe (preverjeno tudi, ko aplikacija pride iz ozadja)
   function rfOznaciVelja() {
@@ -1076,6 +1116,7 @@
     if (napaka) {
       // ključ je že porabila druga vsebina (izpad, nato spremenjeno skeniranje): nov ključ; že oddano ujame preverjanje
       if (/kljuc_porabljen/.test(String(napaka.message || '')) && !poskus) { RF.kljuc = rfKljuc(); rfShrani(); return rfPotrdiIzvedi(true, 1, izbor); }
+      if (odd && !napaka.code) { RF.izgubljen = { epcs: epcs, cas: Date.now() }; rfShrani(); }
       zvNapaka(); toast(napakaBesedilo(napaka)); if (napaka.code === '42501') rfBrezDostopa();
       return;
     }
@@ -1084,9 +1125,10 @@
       zvNapaka(); toast('Nič ni bilo zabeleženo: stanje čipov se je vmes spremenilo'); RF.kljuc = null; rfShrani();
       rfPozabi(RF.sken); rfPreveriDostop().then(izvedi2, izvedi2); return;   // tudi seznam strank (stranka je bila morda izklopljena)
     }
+    if (odd) RF.izgubljen = null;
     rfOdstraniPoslane(posnetek);
     zvUspeh();
-    if (odd) { RF.rezultat = { listi: d.listi || [] }; rfZapomniListe(RF.rezultat.listi); rfRisi(); rfTiskajRezultat(); }
+    if (odd) { RF.rezultat = { listi: (izbor.prej || []).concat(d.listi || []) }; rfZapomniListe(RF.rezultat.listi); rfRisi(); rfTiskajRezultat(); }
     else { toast('Prevzem je zabeležen: ' + sklonKosov(d.kosov || 0)); rfOsvezi(); }
   }
   // šteje kose po strankah le v izboru (ne v vsem, kar je bilo prebrano pozneje)
@@ -1110,12 +1152,19 @@
     if (izb === 2) { await rfPotrdiIzvedi(false, 0, izbor); return; }
     if (izb !== 1) return;
     RF.kljuc = null; rfShrani();   // druga vsebina = nov ključ
-    if (ostane) { await rfPotrdiIzvedi(true, 0, { posnetek: izbor.posnetek, epcs: ostali }); return; }
+    if (ostane) { await rfPotrdiIzvedi(true, 0, { posnetek: izbor.posnetek, epcs: ostali, prej: rfIzgubljeni(ze) }); return; }
     // vse je že oddano: pokaži obstoječe liste (lahko se natisnejo znova); čipi, prebrani med klicem, ostanejo
     var listi = [];
     ze.forEach(function (z) { (z.listi || []).forEach(function (l) { listi.push({ org: z.org, note: l.note, stevilka: l.stevilka, kosov: (z.listi || []).length === 1 ? z.kosov : null }); }); });
     rfOdstraniPoslane(izbor.posnetek);
     RF.rezultat = { listi: listi, ze: true }; rfRisi();
+  }
+  // Odgovor na »Ustvari« se je izgubil, list pa je nastal: na papirju ga še ni, zato gre v tisk skupaj z naslednjim
+  function rfIzgubljeni(ze) {
+    var z = RF.izgubljen, m = {}, listi = []; if (!z || Date.now() - z.cas > 36e5) return listi;
+    z.epcs.forEach(function (e) { m[e] = 1; });
+    ze.forEach(function (x) { if ((x.listi || []).length === 1 && (x.epc || []).length && x.epc.every(function (e) { return m[e]; })) listi.push({ org: x.org, note: x.listi[0].note, stevilka: x.listi[0].stevilka, kosov: x.kosov }); });
+    return listi;
   }
   // zadnji ustvarjeni listi (3 dni, kot tisk v bazi): natisni znova iz menija
   function rfZapomniListe(listi) { var n = (listi || []).filter(function (l) { return l.note; }); if (n.length) LS.pisi('sc-rfa-zadnji-listi', { cas: Date.now(), listi: n }); }
@@ -1800,7 +1849,7 @@
   /* ══════════ NOVA RAZLIČICA ══════════
      C72 je lahko odprt ves dan: ko je objavljena nova različica, se aplikacija naloži znova, a le, ko miruje
      (brez skeniranja, okna, rezultata in branja) — nič se ne izgubi. */
-  var RF_VER = '5.25';   // ob objavi enako kot APP_VERZIJA v portalu (prvi »v« v spremembe.json)
+  var RF_VER = '5.26';   // ob objavi enako kot APP_VERZIJA v portalu (prvi »v« v spremembe.json)
   async function rfPreveriRazlicico() {
     try {
       var r = await _izvFetch('../spremembe.json?v=' + Date.now(), { cache: 'no-store' }); if (!r.ok) return;

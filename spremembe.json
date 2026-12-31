@@ -1,5 +1,25 @@
 [
  {
+  "v": "5.26",
+  "d": "2026-12-31",
+  "c": "2026-12-31T11:34:05+01:00",
+  "t": [
+   "Žig s kartico, ki je na terminalu čakal na povezavo, ne pokvari več ur, vpisanih ročno.",
+   "List, ki ima na tablici in v portalu dve različici, je zdaj opozorilo na Domov in v Fakturah, tudi na natisnjeni osnovi za račun, v PDF in Excelu.",
+   "Napol vpisan nov spremni list se vrne, če telefon ali računalnik stran medtem naloži znova.",
+   "Ure prisotnosti in datumi so vedno po slovenskem času, tudi kadar je naprava v tujini.",
+   "Zaposleni imajo na Domov sveže ure takoj, ko se vrnejo v aplikacijo.",
+   "Portal dela tudi na računalniku z napačno nastavljeno uro. Prej je lahko zavračal shranjevanje ali se ni odprl.",
+   "Drugi klik dvojnega klika ne velja več, če se je okno medtem odprlo ali zaprlo. Enako na tablici, C72 in pri vozniku.",
+   "Okno uporabnika in povabilo kažeta le stikala, ki pri izbrani vlogi res kaj naredijo.",
+   "Komur skrbnik med delom izklopi račun ali spremeni vlogo, se portal sam naloži znova in to pokaže.",
+   "Dnevnik zapiše tudi delo osebja, ki ima izklopljeno spletno aplikacijo.",
+   "Nov strošek, vpisan med pregledom preteklega meseca, dobi datum v pregledanem mesecu.",
+   "C72: če se povezava prekine med ustvarjanjem lista, se list natisne skupaj z naslednjim.",
+   "Voznik 1.6: po potrditvi lokacije stranke se zemljevid premakne nanjo."
+  ]
+ },
+ {
   "v": "5.25",
   "d": "2026-12-29",
   "c": "2026-12-29T08:59:09+01:00",

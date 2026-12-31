@@ -2,14 +2,14 @@
 // Enako pravilo ima funkcija punch.  Zagon:  node test/izmene.test.js
 process.env.TZ = 'Europe/Ljubljana';
 const fs = require('fs'), path = require('path');
-const src = fs.readFileSync(path.join(__dirname, '..', 'portal.js'), 'utf8');
+const src = fs.readFileSync(process.env.PORTAL || path.join(__dirname, '..', 'portal.js'), 'utf8');
 function grab(name) {
   const i = src.indexOf('  function ' + name + '(');
   if (i < 0) throw new Error('ni: ' + name);
   let d = 0, j = src.indexOf('{', i);
   for (let k = j; k < src.length; k++) { if (src[k] === '{') d++; else if (src[k] === '}') { d--; if (!d) return src.slice(i, k + 1); } }
 }
-eval(src.match(/ {2}var PRIS_NAJ_SEK = .*;/)[0] + grab('danLocal') + grab('hmLocal') + grab('izmenaMogoca') + grab('sekMed') + grab('izmene') + grab('izmenaTece'));
+eval(src.match(/ {2}var PRIS_NAJ_SEK = .*;/)[0] + grab('isoLokalno') + grab('sloZamik') + grab('slo') + grab('danLocal') + grab('hmLocal') + grab('izmenaMogoca') + grab('sekMed') + grab('izmene') + grab('izmenaTece'));
 
 let pass = 0, fail = 0;
 const t = (n, dobljeno, cakam) => { const c = JSON.stringify(dobljeno) === JSON.stringify(cakam); if (c) { pass++; console.log('  ok   ' + n); } else { fail++; console.log('  FAIL ' + n + '  -> ' + JSON.stringify(dobljeno)); } };

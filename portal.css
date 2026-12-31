@@ -1711,7 +1711,7 @@ h3.sec,h3.sec-h,.empty h3,.fak-card-h h3,.adm-ime,.stat-num,.auth-claim{letter-s
 .a-pop{margin-left:8px;font-size:var(--fs-13);color:var(--st-warn);vertical-align:middle;}
 .ur-popravki{margin-top:6px;padding:8px 12px;border-radius:var(--r-sm);background:var(--green-m);color:var(--mid);font-size:var(--fs-13);line-height:1.5;white-space:normal;}
 
-/* ── Arhiv: prekrivanja (offline urejanje) ─────────────────────────── */
+/* ── Arhiv: dve različici lista ─────────────────────────────────────── */
 .konf-card{border:1.5px solid var(--st-warn);border-radius:var(--r-md);background:color-mix(in srgb,var(--st-warn) 8%,var(--surface));margin:0 0 14px;overflow:hidden;}
 .konf-head{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 14px;}
 .konf-warn{font-weight:600;color:var(--ink);font-size:var(--fs-15);}

@@ -683,7 +683,7 @@ html.sc-sam.sc-pod-uro[data-theme="light"] #sc-vrh{background:#0a0a0a;}
    Podatki ostanejo v istih ključih kot v prejšnjih različicah (pralnica:*),
    zato posodobitev ne izgubi ničesar.
    ══════════════════════════════════════════════════════════════════════ */
-var VARIANTA = "tablica", APP_VERZIJA = "11.18";
+var VARIANTA = "tablica", APP_VERZIJA = "11.19";
 var DOK_BIZ = ["BSMART d.o.o.", "Škalska cesta 6, 3210 Slovenske Konjice", "+386 41 209 676", "+386 68 693 988", "blanka.kovacic1@gmail.com"];
 var PRIVZETI_PORTAL = "https://anrhtgbckxrccnafcmsz.supabase.co";
 var PRIVZETI_KLJUC = "sb_publishable_LYMbUOYW2IFz4NxgvjXLOg_PJ2-qpS4";   // javni ključ (RLS varuje podatke)
@@ -1135,6 +1135,19 @@ document.querySelectorAll(".okno-back").forEach(function(back){
   back.addEventListener("click", function(ev){ if(ev.target === back && back._zunaj !== false) zapriOkno(back.id); back._zunaj = false; });
   back.querySelectorAll("[data-zapri]").forEach(function(b){ b.addEventListener("click", function(){ zapriOkno(back.id); }); });
 });
+
+/* Dvojni dotik: drugi na istem mestu (v 400 ms) ne velja, če je tam medtem druga plast, ker se je okno odprlo ali zaprlo. */
+(function(){
+  var PLAST = ".okno-back,.sc-modal-back,.pin", zavrnjen = false, zadnji = null;
+  function straza(e){
+    if(!e.isTrusted || !e.detail) return;   // tipkovnica in skripte
+    var p = e.target && e.target.closest ? e.target.closest(PLAST) : null, zdaj = performance.now(), cas = e.timeStamp > zdaj - 5000 && e.timeStamp <= zdaj ? e.timeStamp : zdaj;   // čas dotika, ne obdelave
+    var prej = !!zadnji && zadnji.p !== p && cas - zadnji.t < 400 && Math.abs(e.clientX - zadnji.x) < 24 && Math.abs(e.clientY - zadnji.y) < 24;
+    if(e.type === "mousedown") zavrnjen = prej; else { prej = prej || zavrnjen; zavrnjen = false; if(!prej) zadnji = { p: p, t: cas, x: e.clientX, y: e.clientY }; }
+    if(prej){ e.preventDefault(); e.stopPropagation(); }
+  }
+  document.addEventListener("mousedown", straza, true); document.addEventListener("click", straza, true);
+})();
 
 /* ── potrditev: kot potrdiModal v portalu ── */
 var _ptDa = null, _ptNe = null, _ptFokus = null;
@@ -1659,7 +1672,7 @@ async function saveEdit(){
   if(e.saved) savePdfs(e);
   var st = e.stevilka;
   konecUrejanja(); osveziVse(); naVrh();
-  toast("Spremni list " + st + (potrjen ? " je medtem potrjen. Popravek čaka v portalu." : " je shranjen"));
+  toast("Spremni list " + st + (potrjen ? " je medtem potrjen. Popravek bo počakal v portalu." : " je shranjen"));
   syncPush();
 }
 $("pocistiBtn").onclick = function(){ if(editingId) cancelEdit(); else zavrziVnos(); };

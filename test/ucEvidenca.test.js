@@ -1,7 +1,7 @@
 // Testi Evidence kg na Statistiki: obdobje se ravna po glavi strani, razvrščanje
 // po vseh treh stolpcih v obe smeri.  Zagon:  node test/ucEvidenca.test.js
 const fs = require('fs'), path = require('path');
-const src = fs.readFileSync(path.join(__dirname, '..', 'portal.js'), 'utf8');
+const src = fs.readFileSync(process.env.PORTAL || path.join(__dirname, '..', 'portal.js'), 'utf8');
 function grab(name) {
   const i = src.indexOf('  function ' + name + '(');
   if (i < 0) throw new Error('ni: ' + name);
@@ -16,7 +16,7 @@ const danes10 = () => '2026-09-23';
 const datum = d => d.split('-').reverse().map(Number).join('. ');
 const ucMesecIme = mk => ['januar','februar','marec','april','maj','junij','julij','avgust','september','oktober','november','december'][+mk.slice(5,7)-1] + ' ' + mk.slice(0,4);
 Date = class extends Date { constructor(...a) { if (a.length) super(...a); else super('2026-09-23T10:00:00'); } };
-eval(grab('obdobje') + grab('ucPrometIma') + grab('ucDonutObdobje') + grab('ucListiMed') + grab('ucKgObseg') + grab('ucObdobjeLbl') + grab('ucEvidencaData'));
+eval(grab('sloZamik') + grab('slo') + grab('obdobje') + grab('ucPrometIma') + grab('ucDonutObdobje') + grab('ucListiMed') + grab('ucKgObseg') + grab('ucObdobjeLbl') + grab('ucEvidencaData'));
 
 let pass = 0, fail = 0;
 const t = (n, c, got) => { if (c) { pass++; console.log('  ok   ' + n); } else { fail++; console.log('  FAIL ' + n + (got !== undefined ? '  -> ' + JSON.stringify(got) : '')); } };
