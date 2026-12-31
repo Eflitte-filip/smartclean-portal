@@ -607,8 +607,9 @@
   }
 
   // Napaka v obrazcu: rdeča vrstica tik nad gumbi, polje dobi rdeč rob in pride v pogled. Prazno besedilo počisti.
-  function napakaObr(msg, t, polje) {
+  function napakaObr(msg, t, polje, mirno) {   // mirno: brez premika in fokusa (človek je že drugje)
     if (!msg) return;
+    var st = msg._napSt = (msg._napSt || 0) + 1;
     var obr = msg.closest('.okno-telo,.sc-modal,.ur-form') || msg.parentNode;
     [].forEach.call(obr.querySelectorAll('.polje-napaka'), function (x) { x.classList.remove('polje-napaka'); x.removeAttribute('aria-invalid'); });
     msg.classList.toggle('napaka', !!t); msg.setAttribute('role', t ? 'alert' : 'status'); msg.textContent = brezPike(t);
@@ -617,9 +618,11 @@
     if (!polje) { if (!msg.closest('.nl-akc,.obr-akc,.sc-modal-acts')) msg.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); return; }
     var cs = polje.closest('.cs'), vidno = cs ? cs.querySelector('.cs-trigger') : polje;
     vidno.classList.add('polje-napaka'); vidno.setAttribute('aria-invalid', 'true');
-    vidno.scrollIntoView({ block: 'center', behavior: 'smooth' });
-    if (window.matchMedia && matchMedia('(hover:hover) and (pointer:fine)').matches) vidno.focus({ preventScroll: true });   // na dotik bi se odprla tipkovnica
-    (/^(INPUT|SELECT|TEXTAREA)$/.test(polje.tagName) ? ['input', 'change'] : ['click']).forEach(function (d) { polje.addEventListener(d, function () { if (msg.classList.contains('napaka')) napakaObr(msg, ''); }, { once: true }); });
+    if (!mirno) {
+      vidno.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      if (window.matchMedia && matchMedia('(hover:hover) and (pointer:fine)').matches) vidno.focus({ preventScroll: true });   // na dotik bi se odprla tipkovnica
+    }
+    (/^(INPUT|SELECT|TEXTAREA)$/.test(polje.tagName) ? ['input', 'change'] : ['click']).forEach(function (d) { polje.addEventListener(d, function () { if (msg._napSt === st && msg.classList.contains('napaka')) napakaObr(msg, ''); }, { once: true }); });
   }
 
   /* ══════════ PRIJAVA ══════════ */
@@ -1036,7 +1039,7 @@
     OSEBJE = false,
     MOJEPODJETJE = null;
   var MOJPROFIL = {};
-  var APP_VERZIJA = '5.28 · BETA';
+  var APP_VERZIJA = '5.29 · BETA';
   // stran in koda iste različice; sicer (objava v teku, star predpomnilnik) enkrat znova na različico — brez zanke
   (function () {
     var v = APP_VERZIJA.split(' ')[0], k = 'sc-stara-stran';
@@ -2365,17 +2368,15 @@
 
     function zaseden(b, da) { back.querySelectorAll('.sc-modal-acts button').forEach(function (x) { x.disabled = da; }); b.classList.toggle('nalaga', da); }
     q('[data-yes]').addEventListener('click', async function () {
-      var btn = this, dat = q('[data-datum]').value;
+      var btn = this, dNi = datumNapaka(q('[data-datum]'), 0), dat = q('[data-datum]').value;
       var litri = vnosStevilo(q('[data-litri]').value);
       var znesek = vnosZnesek(q('[data-znesek]').value);
       var kmStr = q('[data-km]').value.replace(/[\s.]/g, '').replace(/km$/i, '');   // »123.456 km«
       var km = kmStr === '' ? null : /^\d+$/.test(kmStr) ? parseInt(kmStr, 10) : NaN;
       var tankal = q('[data-tankal]').value.trim();
       var opomba = q('[data-opomba]').value.trim();
-      var dat10 = danes10();
 
-      if (!dat) { napakaObr(msg, 'Vpiši datum.', q('[data-datum]')); return; }
-      if (dat > dat10) { napakaObr(msg, 'Datum je v prihodnosti.', q('[data-datum]')); return; }
+      if (dNi) { napakaObr(msg, dNi, q('[data-datum]')); return; }
       if (!(litri > 0)) { napakaObr(msg, 'Vpiši litre.', q('[data-litri]')); return; }
       if (znesek == null || !(znesek >= 0)) { napakaObr(msg, 'Vpiši znesek.', q('[data-znesek]')); return; }
       if (kmStr !== '' && (isNaN(km) || km < 0)) { napakaObr(msg, 'Stanje števca ni veljavno.', q('[data-km]')); return; }
@@ -2938,20 +2939,122 @@
     vr.querySelectorAll('[data-prisblok]').forEach(function (b) { b.addEventListener('click', function () { if (_prisBlok === b.dataset.prisblok) return; _prisBlok = b.dataset.prisblok; window.scrollTo(0, 0); if (ZAPOSLENI && PRISDOG) prisRender(); else prisZavihka(gl); }); });
   }
   // Ponovni izris obdrži fokus tipkovnice: isti element poišče po id-ju ali podatkovnih oznakah, sicer po mestu
-  // Datum, ki takoj premakne prikaz: med tipkanjem je vsaka števka že cel datum (15 → najprej 1., nato 5.), zato velja šele
-  // ob Enter, izhodu iz polja ali 0,7 s po zadnji tipki; izbira v koledarju velja takoj.
   // Prazen datum ali ura: Safari na Macu v praznem polju kaže današnji datum, kot bi bil vpisan → razred .prazno (portal.css)
-  function praznoPolje(e) { e.classList.toggle('prazno', !e.value); }
+  function praznoPolje(e) { e.classList.toggle('prazno', !e.value && !datumSlab(e)); }
   ['input', 'change'].forEach(function (v) { document.addEventListener(v, function (e) { if (e.target && /^(date|time)$/.test(e.target.type)) praznoPolje(e.target); }); });
+  // Datum s tipkovnico. Brskalnik javi cel datum že po prvi števki, »26« prebere kot leto 0026, nevpisano leto pa pusti tako, kot je bilo v polju:
+  // »31 12« bi bil januarja december novega leta. Kdor leta ne vpiše, misli najbližji tak dan. Leto, ki ga vpiše ali nastavi s puščico, in dan iz koledarja veljata.
+  // p._dat = vpis od prihoda v polje ali izbire v koledarju do izhoda: bil in leto na začetku (v0 = bil ali danes), tip = pisano s tipkami, rocno = leto je vpisal človek
+  var LIST_NAPREJ = 7;   // spremni list je mogoče pripraviti do teden dni vnaprej
+  var DATUM_PARI = [['#arhivOd', '#arhivDo'], ['#fakOd', '#fakDo'], ['.fx-od', '.fx-do'], ['[data-zacetek]', '[data-konec]']];
+  function jeDatum(p) { return !!p && /^(date|month)$/.test(p.type) && !!p.matches; }
+  function datumSlab(p) { return !p.value && !!p.validity && p.validity.badInput; }   // nedokončan ali neobstoječ (31. 11.)
+  function datumSeja(p) {
+    if (p._dat && (!p._dat.koncano || datumSlab(p))) p._dat.koncano = false;   // nedokončan datum: vpis se nadaljuje
+    else p._dat = { bil: p.value, v0: p.value || danes10(), leto: p.value.slice(0, 4) };
+    return p._dat;
+  }
+  function datumNastavi(p, v) { if (p._dat) p._dat.leto = v.slice(0, 4); if (!v && datumSlab(p)) p.value = danes10().slice(0, p.type === 'month' ? 7 : 10); p.value = v; praznoPolje(p); }   // Safari 31. 11. pobriše le prek veljavnega datuma
+  function datumJavi(p) { p._lastno = true; ['input', 'change'].forEach(function (d) { p.dispatchEvent(new Event(d, { bubbles: true })); }); p._lastno = false; }
+  function datumPar(p, i) {   // drugo polje obdobja: 0 = »od« tega »do«, 1 = »do« tega »od«
+    var par = DATUM_PARI.filter(function (x) { return p.matches(x[1 - i]); })[0];
+    return par ? (p.closest('.ur-form,.sc-modal') || document).querySelector(par[i]) : null;
+  }
+  function datumLeto(p) {
+    var v = p.value, s = p._dat, danes = danes10(); if (/^00[2-9]\d-/.test(v)) return '20' + v.slice(2);
+    if (!s || !s.tip || s.rocno || !/^20\d\d-/.test(v) || /-02-29$/.test(v)) return v;
+    var leto = function (x, n) { return +x.slice(0, 4) + n + v.slice(4); }, dan = function (x) { return (x + '-01').slice(0, 10); };
+    var od = datumPar(p, 0), v0 = dan(s.v0), min = '', max = '9', trdo = false, x;
+    if (od && od.value) {
+      var voznja = p.matches('[data-konec]'), redna = p.matches('[data-redna]'), y;
+      if (!p._odNov && s.bil >= od.value && v >= od.value && (voznja || v.slice(0, 7) === s.bil.slice(0, 7) || v <= vuDanPlus(danes, 31))) return v;   // popravek že izbranega konca: leto ostane
+      x = leto(od.value, 0); if (x < od.value) x = leto(od.value, 1);   // sicer prvi tak dan po začetku
+      y = leto(x, -1);
+      if (/-12-31$/.test(x) && !(redna && y >= vuDanPlus(danes, -1))) return x;   // do konca leta
+      if (redna ? y >= vuDanPlus(danes, -31) : (voznja ? y >= danes : x > vuDanPlus(danes, 31)) && vuDanPlus(y, 62) >= od.value) return y;   // tik pred začetkom: redna vožnja se konča že prej, drugje sporočilo
+      return voznja || x <= vuDanPlus(danes, 183) ? x : v;
+    }
+    if (p.matches('[data-datum]') && v0 > vuDanPlus(danes, LIST_NAPREJ)) v0 = danes;   // zavrnjen datum v prihodnosti ni izhodišče
+    // trdo: dan zunaj mej nima pomena (vožnja za nazaj, pregled za naprej), zato velja sosednje leto, tudi če ni najbližje
+    if (p.matches('[data-zacetek]')) { trdo = true; min = [vuDanPlus(danes, -31), vuDanPlus(v0, -31)].sort()[0]; }
+    else if (datumPar(p, 1) || p.matches('.vu-dan-in,#prisDatum,#prisDatumMoj,#ucDonutMesec')) { trdo = p.type === 'month' || !!datumPar(p, 1); max = danes; }
+    var sme = function (y) { return dan(y) >= min && dan(y) <= max; };
+    var blizje = function (y, t) { return Math.abs(new Date(dan(y)) - new Date(t)) < Math.abs(new Date(dan(v)) - new Date(t)); };
+    for (var n = -1; n < 2; n += 2) { x = leto(v, n); if (sme(x) && ((blizje(x, danes) && blizje(x, v0)) || (trdo && !sme(v)))) return x; }
+    return v;
+  }
+  function datumPopravi(p) { var v = datumLeto(p); if (v === p.value) return false; datumNastavi(p, v); datumJavi(p); return true; }
+  function datumZaPar(p) {   // človek je spremenil p: »do« brez vpisanega leta se ravna po novem »od«
+    var d = datumPar(p, 1); p._odNov = false; if (!d) return;
+    d._odNov = true; if (d._dat && d._dat.tip && !d._dat.rocno) datumPopravi(d);
+  }
+  document.addEventListener('focus', function (e) { if (jeDatum(e.target)) datumSeja(e.target); }, true);
+  document.addEventListener('pointerdown', function (e) { if (jeDatum(e.target) && e.target._dat) e.target._dat.tipka = false; }, true);
+  document.addEventListener('keydown', function (e) {
+    var p = e.target; if (!jeDatum(p)) return;
+    var s = datumSeja(p); s.tipka = /^([\p{L}\d]|ArrowUp|ArrowDown|Backspace|Delete)$/u.test(e.key) && !e.metaKey && !e.ctrlKey; if (s.tipka) s.tip = true;
+    if (e.key === 'Enter') datumPopravi(p);
+    else if (s.tipka && /^\d$/.test(e.key) && p.type === 'date' && !p.value && !datumSlab(p)) { datumNastavi(p, danes10()); s.dopolnjen = true; }   // prazno polje: česar človek ne vpiše, je današnje
+  }, true);
+  document.addEventListener('input', function (e) {
+    var p = e.target, s = jeDatum(p) && !p._lastno && p._dat; if (!s || s.koncano) return;
+    if (!s.tipka) { p._dat = null; datumSeja(p); return; }   // izbira v koledarju
+    if (p.value && p.value.slice(0, 4) !== s.leto) s.rocno = true;
+    s.zTipko = true; s.tipka = s.dopolnjen = false;
+  }, true);
+  document.addEventListener('blur', function (e) {
+    var p = e.target, s = jeDatum(p) && p._dat; if (!s || s.koncano || p === document.activeElement) return;   // fokus ostane v polju: drugo okno računalnika
+    if (!datumPopravi(p) && s.dopolnjen) datumJavi(p);
+    s.koncano = true; if (p.value !== s.bil) datumZaPar(p);
+  }, true);
+  document.addEventListener('change', function (e) { var p = e.target; if (jeDatum(p) && !(p._dat && !p._dat.koncano && p._dat.zTipko)) datumZaPar(p); });
+  // Datum ob shranjevanju; naprej = koliko dni sme biti v prihodnosti (brez podatka ni meje)
+  function datumNapaka(p, naprej) {
+    datumPopravi(p); var v = p.value;
+    return datumSlab(p) || (v && !/^20[2-9]\d-/.test(v)) ? 'Neveljaven datum.' : !v ? 'Vpiši datum.' : naprej != null && v > vuDanPlus(danes10(), naprej) ? 'Datum je v prihodnosti.' : '';
+  }
+  // Datum, ki premakne prikaz: velja 0,7 s po zadnji tipki, ob Enter in ob izhodu iz polja, izbira v koledarju takoj.
+  // ob(vrednost, konec): konec = človek je polje zapustil, potrdil ali izbral dan; ob vrne false, če datuma (še) ne more prikazati
   function datumVnos(polje, ob) {
-    var ura = null, tipkano = 0;
-    var oddaj = function () { clearTimeout(ura); ura = null; if (!polje.value || +polje.value.slice(0, 4) > 1999) ob(polje.value); };
+    if (polje._ob) { polje._ob = ob; return; }   // polje je ostalo pri ponovnem izrisu (izrisOkoli)
+    polje._ob = ob;
+    var ura = null, tipkano = 0, zunaj = polje !== document.activeElement, velja = polje.value;
+    var oddaj = function (konec) {
+      clearTimeout(ura); ura = null; if (!polje.isConnected) return;
+      if (datumSlab(polje) || (polje.value && !/^20[2-9]\d-/.test(polje.value))) {   // »31 11«, »31 12 2«, »2526«
+        if (konec) { polje._caka = false; datumNastavi(polje, velja); toast('Neveljaven datum'); }
+        return;
+      }
+      var v = datumLeto(polje); if (v !== polje.value) datumNastavi(polje, v);
+      polje._caka = false; if (polje._ob(v, konec) === false) polje._caka = true; else velja = polje.value;
+    };
+    var pocakaj = function () { clearTimeout(ura); polje._caka = true; ura = setTimeout(function () { oddaj(false); }, 700); };
+    var pravkar = function () { return !zunaj && Date.now() - tipkano < 700; };
+    polje.addEventListener('focus', function () { if (zunaj) { zunaj = false; velja = polje.value; } });
     polje.addEventListener('keydown', function (e) {
-      if (e.key === 'Enter' && ura) { e.preventDefault(); e.stopPropagation(); oddaj(); }
-      else if (/^(\d|Backspace|Delete|Arrow.*)$/.test(e.key)) { tipkano = Date.now(); if (ura) { clearTimeout(ura); ura = setTimeout(oddaj, 700); } }
+      if (e.key === 'Enter') { if (polje._caka) { e.preventDefault(); e.stopPropagation(); oddaj(true); } }
+      else if (/^([\p{L}\d]|Backspace|Delete|Arrow.*)$/u.test(e.key)) { tipkano = Date.now(); if (ura || (polje._dat && polje._dat.dopolnjen)) pocakaj(); }
     });
-    polje.addEventListener('change', function () { clearTimeout(ura); if (Date.now() - tipkano < 700) ura = setTimeout(oddaj, 700); else oddaj(); });
-    polje.addEventListener('blur', function () { if (ura) oddaj(); });
+    polje.addEventListener('input', function () { if (pravkar()) pocakaj(); });   // Safari med tipkanjem javi le input
+    polje.addEventListener('change', function () { if (pravkar()) pocakaj(); else oddaj(true); });
+    polje.addEventListener('blur', function () { if (polje === document.activeElement) return; zunaj = true; if (polje._caka) oddaj(true); });
+  }
+  // Klik, s katerim človek zapusti polje, velja: izris, ki bi zamenjal gumb pod miško, počaka nanj
+  var _miska = false, _poKliku = [], _poKlikuT = null;
+  function poKlikuZdaj() { clearTimeout(_poKlikuT); _miska = false; _poKliku.splice(0).forEach(function (f) { f(); }); }
+  function poKliku(f) { if (!_miska) { f(); return; } _poKliku.push(f); clearTimeout(_poKlikuT); _poKlikuT = setTimeout(poKlikuZdaj, 800); }
+  document.addEventListener('pointerdown', function (e) { _miska = e.pointerType === 'mouse'; }, true);
+  ['pointerup', 'pointercancel'].forEach(function (v) { document.addEventListener(v, function () { if (_miska) setTimeout(poKlikuZdaj, 0); }, true); });
+  // Ponovni izris, med katerim človek tipka v polje: polje ostane v strani, zamenja se vse okoli njega (nov element bi fokus z meseca vrnil na dan)
+  function izrisOkoli(box, html, polje) {
+    var t = document.createElement('div'), n; t.innerHTML = html;
+    n = polje && polje === document.activeElement && polje._dat && polje._dat.tip && box.contains(polje) && t.querySelector('#' + polje.id);
+    if (!n || n.type !== polje.type) { box.innerHTML = html; return; }
+    for (var p = polje; p !== box; p = p.parentNode, n = n.parentNode) {
+      [].slice.call(p.parentNode.childNodes).forEach(function (x) { if (x !== p) x.remove(); });
+      while (n.previousSibling) p.parentNode.insertBefore(n.previousSibling, p.parentNode.firstChild);
+      while (n.nextSibling) p.parentNode.appendChild(n.nextSibling);
+    }
   }
   function fokusOhrani(box) {
     var a = document.activeElement, vsi = 'button,a[href],[tabindex],input,select,textarea';
@@ -3103,10 +3206,10 @@
       '<button type="button" class="cgrp-btn ghost pris-izvoz">Izvozi ' + escape_(_mesecLabel(_prisDan.slice(0, 7))) + '</button></span>' +
       telo + (nepotrjeni.length && sme('prisotnost', 'w') ? '<div class="pris-noga"><button type="button" class="cgrp-btn pris-potrdi-vse">Potrdi vse</button></div>' : '') + '</div>';
 
-    box.innerHTML = _prisBlok === 'evidenca' ? blok2 : blok1;
+    izrisOkoli(box, _prisBlok === 'evidenca' ? blok2 : blok1, $('prisDatum'));
     prisCakaVezi(box);
 
-    var dat = $('prisDatum'); if (dat) datumVnos(dat, function (v) { v = v || danes10(); if (v.length === 7) v += '-01'; if (v === _prisDan) return; _prisDan = v; prisObdobje(); });
+    var dat = $('prisDatum'); if (dat) datumVnos(dat, function (v) { v = v || danes10(); if (v.length === 7) v += '-01'; if (v === _prisDan) return; _prisDan = v; poKliku(prisObdobje); });
     { var pdn = $('prisDanes'); if (pdn) pdn.addEventListener('click', function () { _prisDan = danes10(); prisObdobje(); }); }
     box.querySelectorAll('[data-obd]').forEach(function (b) { b.addEventListener('click', function () { _prisView = b.dataset.obd; _prisMesec = (_prisView !== 'dan'); prisRender(); }); });
     box.querySelectorAll('[data-nav]').forEach(function (b) { b.addEventListener('click', function () { prisPremakni(parseInt(b.dataset.nav, 10)); }); });
@@ -3156,7 +3259,7 @@
       (caka ? caka : dnevi.length ? '<p class="mu-skupaj"><b>' + trajanjeH(sek) + '</b><span>' + sklonDni(dneviZUrami(dnevi)) + '</span></p>' + mojiDneviHtml(dnevi) : '<div class="empty"><h3>V tem mesecu ni vpisov</h3></div>') + '</div>';
     prisCakaVezi(box);
     function skoci(delta) { var d = new Date(mk + '-01T00:00:00'); d.setMonth(d.getMonth() + delta); _prisDan = isoLokalno(d); prisObdobje(); }   // lokalni datum (toISOString je v UTC: 1. 11. → 31. 10.); prisObdobje naloži tudi starejše mesece
-    datumVnos($('prisDatumMoj'), function (v) { if (v && v !== _prisDan.slice(0, 7)) { _prisDan = v + '-01'; prisObdobje(); } });
+    datumVnos($('prisDatumMoj'), function (v) { if (v && v !== _prisDan.slice(0, 7)) { _prisDan = v + '-01'; poKliku(prisObdobje); } });
     box.querySelectorAll('[data-mnav]').forEach(function (b) { b.addEventListener('click', function () { skoci(parseInt(b.dataset.mnav, 10)); }); });
     requestAnimationFrame(function () { window.scrollTo(0, _sy); });
   }
@@ -3461,7 +3564,7 @@
       var sk = q('.vu-skupaj'), brez = !!ponudba(); sk.textContent = sek ? 'Skupaj ' + trajanjeH(sek) : brez ? 'Ni vpisa' : ''; sk.classList.toggle('brez', brez);
     }
     function zakleni(da) { lst.classList.toggle('vu-nalaga', da); lst.inert = da; }   // med shranjevanjem in menjavo dneva: kar bi se vpisalo zdaj, bi se izgubilo
-    function pokaziDan(d) { q('.vu-dan-t').textContent = vuDanNaziv(d); dIn.max = danes10(); dIn.value = d; back.querySelector('[data-dan="1"]').disabled = d >= danes10(); }
+    function pokaziDan(d) { q('.vu-dan-t').textContent = vuDanNaziv(d); dIn.max = danes10(); if (!dIn._caka) dIn.value = d; back.querySelector('[data-dan="1"]').disabled = d >= danes10(); }
     function risiVrste(fokus) {
       lst.innerHTML = '';
       D.pari.forEach(function (p, i) { lst.appendChild(izmena(i, p.in ? hmLocal(p.in.ts) : '', p.out ? hmLocal(p.out.ts) : '')); });
@@ -3575,7 +3678,7 @@
         pojdiNa(n);
       });
     });
-    datumVnos(dIn, function (v) { if (v && v !== (cilj || dan) && v <= danes10()) pojdiNa(v); else dIn.value = cilj || dan; });
+    datumVnos(dIn, function (v, konec) { if (v && v !== (cilj || dan) && v <= danes10()) pojdiNa(v); else if (konec) { if (v > danes10()) toast('Datum je v prihodnosti'); dIn.value = cilj || dan; } else return false; });
     dIn.addEventListener('click', function () { try { if (dIn.showPicker) dIn.showPicker(); } catch (e) {} });   // računalnik: klik kjerkoli odpre koledar
     q('.vu-dodaj').addEventListener('click', function () {
       if (cilj) return;   // vrstice se še menjajo
@@ -3970,7 +4073,7 @@
       if (cena == null) cena = rec.cena1 || 0;
       if (isNaN(cena)) return narobe('Neveljavna cena.', '.ae-cena');
       cena = naCent(cena);
-      var od = pOd.parentNode.hidden ? null : pOd.value, odNi = od !== null && cenaOdNapaka(od); if (odNi) return narobe(odNi, '.ae-od');
+      var od = pOd.parentNode.hidden ? null : pOd.value, odNi = od !== null && cenaOdNapaka(pOd); if (odNi) return narobe(odNi, '.ae-od');
       // Shrani se le, kar je spremenjeno: cenik je lahko odprt že dlje, nova cena sodelavca mora ostati.
       var patch = {}, _spr = [], novNaziv = nm !== (rec.naziv || '');
       var cenaNova = cena !== (Number(rec.cena1) || 0) || (!!prejOd && od !== prejOd);
@@ -4222,7 +4325,7 @@
     back.querySelector('[data-yes]').addEventListener('click', async function () {
       // le spremenjene kljukice: cenik druge stranke je medtem lahko nastavil kdo drug
       var checks = [].filter.call(back.querySelectorAll('.assign-chk input'), function (c) { return c.checked !== c.defaultChecked; }), od = odP.hidden ? null : odI.value;
-      if (od !== null && cenaOdNapaka(od)) { napakaObr(back.querySelector('[data-msg]'), cenaOdNapaka(od), odI); return; }
+      if (od !== null && cenaOdNapaka(odI)) { napakaObr(back.querySelector('[data-msg]'), cenaOdNapaka(odI), odI); return; }
       zapri(); if (!checks.length) return;
       toast('Posodabljam cenike …');
       var napake = [];
@@ -4463,7 +4566,7 @@
       ['.bars-lab', '.bars-val'].forEach(function (sel) {
         var els = cols.map(function (c) { return c.querySelector(sel); }).filter(Boolean);
         if (!els.length) return;
-        els.forEach(function (e) { e.style.visibility = ''; });
+        els.forEach(function (e) { e.style.visibility = ''; e.style.transform = ''; });
         var w = 1;
         els.forEach(function (e) { if (e.textContent.trim()) { var t = _barsTxtW(e); if (t > w) w = t; } });
         var step = Math.max(1, Math.ceil((w + BARS_RAZMIK) / Math.max(colW, 1)));
@@ -4474,6 +4577,10 @@
           if (zdaj < 0) zdaj = cols.length - 1;
           var trk = naj !== zdaj && Math.abs(naj - zdaj) * colW < (_barsTxtW(els[naj]) + _barsTxtW(els[zdaj])) / 2 + BARS_RAZMIK;   // sosednja napisa: ostane tekoči
           els.forEach(function (e, i) { if (i !== zdaj && (i !== naj || trk)) e.style.visibility = 'hidden'; });
+          // napis tekočega dne je širši od stolpca: dvigne se nad višje sosede, ki jih prekriva
+          var pol = _barsTxtW(els[zdaj]) / 2 + 2, dvig = 0;
+          cols.forEach(function (c, i) { if (i !== zdaj && Math.abs(i - zdaj) * colW - c.querySelector('.bars-bar').offsetWidth / 2 < pol) dvig = Math.max(dvig, v[i] - v[zdaj]); });
+          if (dvig > 0) els[zdaj].style.transform = 'translateY(' + (-dvig * (parseFloat(getComputedStyle(row).getPropertyValue('--bar-max')) || 0)).toFixed(1) + 'px)';
           return;
         }
         // Zadnji stolpec je koristen (konec obdobja), a le če se ne zlepi s prejšnjim
@@ -4814,9 +4921,8 @@
       if (zn == null || !(zn >= 0)) { napakaObr(msg, 'Vpiši znesek.', g('[data-znesek]')); return; }
       var kol = vnosZnesek(g('[data-kolicina]').value);
       if (kol != null && !(kol >= 0)) { napakaObr(msg, 'Količina ni veljavna.', g('[data-kolicina]')); return; }
-      var dat = g('[data-datum]').value;
-      if (!dat) { napakaObr(msg, 'Vpiši datum.', g('[data-datum]')); return; }
-      if (dat > danes10()) { napakaObr(msg, 'Datum je v prihodnosti.', g('[data-datum]')); return; }
+      var dNi = datumNapaka(g('[data-datum]'), 0), dat = g('[data-datum]').value;
+      if (dNi) { napakaObr(msg, dNi, g('[data-datum]')); return; }
       var zapis = { datum: dat, vrsta: g('[data-vrsta]').value, znesek: Math.round(zn * 100) / 100,
         kolicina: kol > 0 ? kol : null, enota: kol > 0 ? (g('[data-enota]').value || null) : null, opis: g('[data-opis]').value.trim() || null };
       var le = nov ? null : leSpremenjeno(zapis, rec); if (le && !Object.keys(le).length) { zapri(); return; }
@@ -4890,7 +4996,7 @@
       h.innerHTML = '<span class="pris-tabs" role="group" aria-label="Obdobje">' + [['mesec', 'Mesec'], ['3m', '3 meseci'], ['vse', 'Vse']].map(function (o) { return '<button type="button" class="pris-tab" data-ucrange="' + o[0] + '">' + o[1] + '</button>'; }).join('') + '</span>' +
         '<span class="uc-d3-month" hidden>' + mesecPolje('id="ucDonutMesec" aria-label="Mesec"', _ucDonutMonth || h._za, h._za) + '</span>';
       h.querySelectorAll('[data-ucrange]').forEach(function (b) { b.addEventListener('click', function () { if (_ucDonutRange !== b.dataset.ucrange) menjaj(function () { _ucDonutRange = b.dataset.ucrange; }); }); });
-      $('ucDonutMesec').addEventListener('change', function () { var v = this.value; if (v) menjaj(function () { _ucDonutMonth = v; }); });
+      datumVnos($('ucDonutMesec'), function (v) { if (v && v !== (_ucDonutMonth || h._za)) menjaj(function () { _ucDonutMonth = v; }); });
     }
     h.querySelectorAll('[data-ucrange]').forEach(function (b) { var on = b.dataset.ucrange === _ucDonutRange; b.classList.toggle('on', on); b.setAttribute('aria-pressed', on); });
     var m = $('ucDonutMesec'); m.closest('.uc-d3-month').hidden = _ucDonutRange !== 'mesec';
@@ -6452,8 +6558,7 @@
     if (/^cena_/.test(ss.value)) { _arhArtMap = null; _arhCeneNapaka = false; }
     risiArhiv();
   }); }
-  { const od = $('arhivOd'); if (od) od.addEventListener('change', risiArhiv); }
-  { const dd = $('arhivDo'); if (dd) dd.addEventListener('change', risiArhiv); }
+  ['arhivOd', 'arhivDo'].forEach(i => { if ($(i)) datumVnos($(i), () => { poKliku(risiArhiv); }); });
   { const xb = $('arhivObdX'); if (xb) xb.addEventListener('click', () => { const a = $('arhivOd'), b = $('arhivDo'); if (a) a.value = ''; if (b) b.value = ''; risiArhiv(); }); }
   { const _nb = $('arhivNovBtn'); if (_nb) _nb.addEventListener('click', () => novList()); }
   // »+« vedno pri roki (lastnik, 2026-11-19): ko gumb v glavi zdrsne pod zgornjo vrstico, se spodaj desno pokaže
@@ -6719,6 +6824,8 @@
       try { await naloziDetajl(box, id); }
       catch (e) { box.innerHTML = '<div class="a-det-in"><div class="a-det-pad"><p class="u-sub">Napaka pri nalaganju</p></div></div>'; }
       btn._nalagam = false; btn.classList.remove('nalaga');
+      const nova = btn.isConnected ? btn : najdi();
+      if (nova && nova !== btn && nova._nalagam) return;   // seznam je izrisan na novo in vrstica že pritisnjena še enkrat: odpre se sama
       const b = vrsticaZdaj(btn, najdi); if (!b) return;
       if (b !== btn) { odpriList(b); return; }   // seznam je izrisan na novo
     } else _vrstaKlik = null;
@@ -7012,13 +7119,16 @@
     const sIn = box.querySelector('[data-seq]');
     if (!dIn || !lIn) return;
     const poLetu = {};
+    let lastno = false, rocna = box._prosta === '';   // rocna: številko je vpisal človek (s papirja) in ostane tudi v drugem letu
+    if (sIn) sIn.addEventListener('input', function () { if (!lastno) rocna = true; });
     const uskladi = async function () {
-      const l = (dIn.value || '').slice(0, 4);
-      if (!/^20\d\d$/.test(l) || l === lIn.value) return;   // med tipkanjem letnice so vmesne vrednosti (0002, 0020 …)
-      if (sIn) poLetu[lIn.value] = sIn.value;
+      const l = dIn.value.slice(0, 4);
+      if (!/^20[2-9]\d-/.test(dIn.value) || l === lIn.value) return;   // med tipkanjem letnice so vmesne vrednosti (0002, 0020 …)
+      if (sIn && !rocna) poLetu[lIn.value] = sIn.value;
       lIn.value = l;
       if (!sIn) return;
-      const nastavi = function (v) { sIn.value = v; sIn.dispatchEvent(new Event('samodejno')); sIn.dispatchEvent(new Event('input', { bubbles: true })); };
+      if (rocna) { sIn.dispatchEvent(new Event('drugoleto')); return; }
+      const nastavi = function (v) { lastno = true; sIn.value = v; sIn.dispatchEvent(new Event('samodejno')); sIn.dispatchEvent(new Event('input', { bubbles: true })); lastno = false; };
       if (poLetu[l]) { nastavi(poLetu[l]); return; }
       nastavi(prostaLokalno(+l));   // takoj, da »Naprej« nikoli ne prebere številke drugega leta
       const zacasna = sIn.value, p = await prostaStevilka(+l);
@@ -7070,27 +7180,35 @@
     letoIzDatuma(box);
 
     const kosi = [];
+    let tab = false, klik = null;   // zadnji pritisk v oknu: Tab naprej ali mesto klika
+    box.addEventListener('keydown', function (e) { tab = e.key === 'Tab' && !e.shiftKey; klik = null; }, true);
+    box.addEventListener('pointerdown', function (e) { tab = false; klik = [e.clientX, e.clientY]; }, true);
     const vsiOsvezi = function () { kosi.forEach(function (k) { k.osvezi(); }); };
-    const potrdi = function (k) {
-      if (!k.el.value || k.ok) return;
-      if (k.el === sIn && !stevilkaProsta(box)) return;
+    const potrdi = function (k, rocno) {
+      const dNi = k.el === dIn && (dIn.value || datumSlab(dIn)) && datumNapaka(dIn, LIST_NAPREJ);
+      if (dNi) { k.razveljavi(); napakaObr(box.querySelector('[data-msg]'), dNi, dIn, !rocno); return; }
+      if (k.el === sIn && sIn.value && !stevilkaProsta(box)) { k.razveljavi(); return; }
+      if (k.ok || !k.el.value) return;
       k.ok = true;
       k.gumb.classList.add('on');
       k.gumb.setAttribute('aria-pressed', 'true');
       k.el.classList.remove('dv-treba');
       vsiOsvezi();
-      if (kosi.every(function (x) { return x.ok; })) odkleni();
+      if (kosi.every(function (x) { return x.ok; })) odkleni(k, rocno);
     };
-    const odkleni = function () {
+    const odkleni = function (k, rocno) {
+      if (box._glavaOk) return;
       box._glavaOk = true;
-      vrata.remove();
       pBox.classList.remove('ur-zaklep');
       try { pBox.inert = false; } catch (_) {}
+      const pod = klik && document.elementFromPoint(klik[0], klik[1]), vrsta = pod && pBox.contains(pod) && pod.closest('.ur-post');   // klik v seznam, ki je bil ob pritisku še zaklenjen
+      vrata.remove();
       if (dodaj) dodaj.disabled = false;
       kosi.forEach(function (k) { k.el.classList.remove('dv-treba'); });
       // takoj na prvo količino — vnos se nadaljuje brez dodatnega klika (kot v Excelu)
       setTimeout(function () {
-        var p1 = pBox.querySelector('.ur-post input[data-pk]');
+        var p1 = (vrsta || pBox).querySelector('input[data-pk]'), f = document.activeElement;
+        if (!rocno && !tab && k && f && f !== k.el && box.contains(f) && f.matches('input,select,textarea')) return;   // kliknil je v drugo polje ali šel nazaj: ostane tam
         if (p1) { try { p1.focus({ preventScroll: true }); p1.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); } catch (_) {} }
       }, 60);
     };
@@ -7104,17 +7222,34 @@
       const k = { el: el, gumb: gumb, ok: false };
       k.osvezi = function () {
         gumb.disabled = !el.value;
-        gumb.innerHTML = '<span class="ur-dv-kljuk" aria-hidden="true">' + (k.ok ? IKO_KLJUKICA : '') + '</span>'
+        const h = '<span class="ur-dv-kljuk" aria-hidden="true">' + (k.ok ? IKO_KLJUKICA : '') + '</span>'
           + escape_(ime + (el.value ? ' ' + besedilo() : ''));
+        if (h !== k.html) gumb.innerHTML = k.html = h;   // med pritiskom zamenjan gumb bi klik izgubil
       };
       k.osvezi();
       el.classList.add('dv-treba');
-      gumb.addEventListener('click', function () { potrdi(k); });
+      let videl = null;   // klik potrdi le to, kar je na gumbu pisalo ob pritisku (izhod iz datuma lahko zamenja številko)
+      gumb.addEventListener('pointerdown', function () { videl = gumb.textContent; });
+      gumb.addEventListener('click', function () { const enako = videl === null || videl === gumb.textContent; videl = null; if (enako) potrdi(k, true); });
       el.addEventListener('input', vsiOsvezi);
-      el.addEventListener('samodejno', function () {   // številko je zamenjal portal (drugo leto): prejšnja potrditev ne velja
-        k.ok = false; gumb.classList.remove('on'); gumb.setAttribute('aria-pressed', 'false'); el.classList.add('dv-treba');
-      });
-      el.addEventListener('change', function () { potrdi(k); vsiOsvezi(); });
+      k.razveljavi = function () { k.ok = false; gumb.classList.remove('on'); gumb.setAttribute('aria-pressed', 'false'); el.classList.add('dv-treba'); };
+      el.addEventListener('samodejno', k.razveljavi);   // številko je zamenjal portal (drugo leto): prejšnja potrditev ne velja
+      el.addEventListener('drugoleto', function () { if (box._glavaOk) { stevilkaProsta(box); return; } k.razveljavi(); potrdi(k); });   // vpisana številka ostane, preveri se v drugem letu
+      // Vtipkan datum potrdi izhod iz polja ali Enter, izbiro v koledarju takoj
+      if (el === dIn) {
+        el.addEventListener('keydown', function (e) { if (e.key === 'Enter' && el._dat && el._dat.tip) { potrdi(k, true); vsiOsvezi(); } });   // nedotaknjen datum: Enter na gumbu koledarja ga le odpre
+        el.addEventListener('blur', function () { if (el === document.activeElement || !el._dat || !el._dat.tip) return; potrdi(k); vsiOsvezi(); });
+      }
+      // Predlagana številka, prepisana s papirja: vrednost je enaka, zato brskalnik spremembe ne javi
+      if (el === sIn) {
+        let pisano = false;
+        const vpisana = function () { if (pisano) { pisano = false; potrdi(k); vsiOsvezi(); } };
+        el.addEventListener('input', function (e) { pisano = e.isTrusted; });
+        el.addEventListener('change', function () { pisano = false; });
+        el.addEventListener('keydown', function (e) { if (e.key === 'Enter') vpisana(); });
+        el.addEventListener('blur', function () { if (el !== document.activeElement) vpisana(); });
+      }
+      el.addEventListener('change', function () { if (!(el === dIn && el._dat && !el._dat.koncano && el._dat.zTipko)) potrdi(k); vsiOsvezi(); });
       kosi.push(k);
     };
 
@@ -7204,6 +7339,7 @@
     const q = s => box.querySelector(s);
     const msg = q('[data-msg]'), gumb = q('[data-shrani]');
     if (gumb.disabled) return;
+    const dNi = datumNapaka(q('[data-datum]'), LIST_NAPREJ);   // najprej: z letnico se zamenja tudi številka
     const org_id = q('[data-org]').value;
     const seq = parseInt(q('[data-seq]').value, 10);
     const leto = parseInt(q('[data-leto]').value, 10);
@@ -7212,7 +7348,7 @@
     const _kgAuto = _kgEl && _kgEl.dataset.kg !== '' && _kgEl.dataset.kg != null ? Number(_kgEl.dataset.kg) : null;
     if (!org_id) { napakaObr(msg, 'Izberi stranko.', q('[data-org]')); return; }
     if (!seq || !leto) { napakaObr(msg, 'Vpiši številko.', q('[data-seq]')); return; }
-    if (!doc_date) { napakaObr(msg, 'Vpiši datum.', q('[data-datum]')); return; }
+    if (dNi) { napakaObr(msg, dNi, q('[data-datum]')); return; }
     const { post: postavke, napaka } = beriPostavke([...box.querySelectorAll('.ur-post')]);
     if (napaka) { napakaObr(msg, 'Izberi artikel.', napaka.querySelector('[data-pn]')); return; }
     if (!postavke.length) { napakaObr(msg, 'Vpiši količino vsaj pri enem artiklu.', q('.ur-post [data-pk]')); return; }
@@ -7641,6 +7777,7 @@
     const q = s => box.querySelector(s);
     const pv = potrjeno ? q('.nl-pregled') : null;
     const msg = (pv && pv.querySelector('[data-msg]')) || q('.ur-form [data-msg]') || q('[data-msg]');
+    const dNi = datumNapaka(q('[data-datum]'), LIST_NAPREJ);   // najprej: z letnico se zamenja tudi številka
     const org_id = q('[data-org]').value;
     const seq = parseInt(q('[data-seq]').value, 10);
     const leto = parseInt(q('[data-leto]').value, 10);
@@ -7652,7 +7789,7 @@
     const opInterno = q('[data-opomba-interno]') ? q('[data-opomba-interno]').value.trim() : '';
     if (!org_id) { napakaObr(msg, 'Izberi stranko.', q('[data-org]')); return; }
     if (!seq || !leto) { napakaObr(msg, 'Vpiši številko.', q('[data-seq]')); return; }
-    if (!doc_date) { napakaObr(msg, 'Vpiši datum.', q('[data-datum]')); return; }
+    if (dNi) { napakaObr(msg, dNi, q('[data-datum]')); return; }
     if (box._glavaOk === false) { napakaObr(msg, 'Potrdi stranko, datum in številko.', q('.ur-dv')); return; }
     const { post: postavke, napaka } = _postavkeNovega(box);
     if (napaka) { napakaObr(msg, 'Izberi artikel.', napaka.querySelector('[data-pn]')); return; }
@@ -7750,8 +7887,7 @@
           if (o && d && /^20\d\d/.test(o.value) && /^20\d\d/.test(d.value)) nalozifakture();   // med tipkanjem letnice so vmesne vrednosti (0002 …)
         }, 250);
       }
-      if ($('fakOd')) $('fakOd').addEventListener('change', _fakOsveziKmalu);
-      if ($('fakDo')) $('fakDo').addEventListener('change', _fakOsveziKmalu);
+      ['fakOd', 'fakDo'].forEach(function (i) { if ($(i)) datumVnos($(i), function (v, konec) { if (!v && konec) { v = _fakDefault(); $(i).value = i === 'fakOd' ? v.od : v.doo; } _fakOsveziKmalu(); }); });
       if ($('fakOrg')) $('fakOrg').addEventListener('change', _fakOsveziKmalu);
       var _fx = $('fakXlsxBtn'); if (_fx) _fx.addEventListener('click', () => fakIzvozModal('xlsx'));
       var _fp = $('fakPdfBtn'); if (_fp) _fp.addEventListener('click', () => fakIzvozModal('pdf'));
@@ -8471,6 +8607,7 @@
     back.querySelector('.fx-cli-list').addEventListener('change', () => { vse.checked = orgi().every(c => c.checked); vse.indeterminate = !vse.checked && orgi().some(c => c.checked); });
     const msg = back.querySelector('[data-msg]');
     back.querySelector('[data-yes]').addEventListener('click', async function () {
+      const slab = [odI, doI].map(i => [datumNapaka(i), i]).find(x => x[0]); if (slab) { napakaObr(msg, slab[0], slab[1]); return; }
       const od = odI.value, doo = doI.value;
       if (!fakDatumOK(od, doo)) { napakaObr(msg, 'Datum »od« mora biti pred datumom »do«.', odI); return; }
       const izbrani = orgi().filter(c => c.checked).map(c => c.value);
@@ -8587,7 +8724,7 @@
   // Nova cena privzeto velja od začetka meseca: do 15. od začetka tega, pozneje od začetka naslednjega (fakturira se po mesecih)
   function mesecPrvi(zamik) { var d = slo(); return isoLokalno(new Date(d.getFullYear(), d.getMonth() + zamik, 1)); }
   function cenaPrivzetoOd() { return mesecPrvi(slo().getDate() > 15 ? 1 : 0); }
-  function cenaOdNapaka(od) { return !od ? 'Vpiši, od kdaj velja.' : od < '2020-01-01' || od > isoLokalno(slo(Date.now() + 720 * 864e5)) ? 'Neveljaven datum.' : ''; }
+  function cenaOdNapaka(p) { var od = p.value; return datumSlab(p) ? 'Neveljaven datum.' : !od ? 'Vpiši, od kdaj velja.' : !/^20\d\d-/.test(od) || od < '2020-01-01' || od > isoLokalno(slo(Date.now() + 720 * 864e5)) ? 'Neveljaven datum.' : ''; }
   async function _naloziCenik() {
     for (var i = 0; i < 2; i++) {
       var g = DELI_GEN, r = await Promise.all([
@@ -9409,7 +9546,7 @@
     const gumb = g('[data-e-shrani]'), cen = g('[data-e-cenik]'), nov = cen && cen.value !== box._cenik ? cen.value : null;
     const odP = g('[data-e-od]'), od = nov && odP && !g('[data-e-od-polje]').hidden ? odP.value : null;
     if (gumb.disabled) return;
-    if (od !== null && cenaOdNapaka(od)) { napakaObr(msg, cenaOdNapaka(od), odP); return; }
+    if (od !== null && cenaOdNapaka(odP)) { napakaObr(msg, cenaOdNapaka(odP), odP); return; }
     if (Object.keys(patch).length || nov != null) {
       gumb.disabled = true; gumb.classList.add('nalaga');
       napakaObr(msg, ''); msg.textContent = 'Shranjujem …';
@@ -9771,7 +9908,7 @@
       '<label class="ur-f"><span>Ura</span><input type="time" data-ura value="' + escape_(v && v.ura ? String(v.ura).slice(0, 5) : '') + '"></label></div>' +
       '<label class="ur-f"><span>Ponavljanje</span><select data-pon>' + DOST_PON.map(function (x) { return '<option value="' + x[0] + '"' + ((v ? v.ponavljanje : 'ne') === x[0] ? ' selected' : '') + '>' + x[1] + '</option>'; }).join('') + '</select></label>' +
       '<div class="ur-f" data-dni-polje><span>Dnevi</span><span class="dost-obr-dni" role="group" aria-label="Dnevi">' + DOST_DNEVI.map(function (d) { var on = dn.indexOf(d[0]) >= 0; return '<button type="button" class="dost-dan' + (on ? ' on' : '') + '" data-dan="' + d[0] + '" aria-pressed="' + on + '">' + d[1] + '</button>'; }).join('') + '</span></div>' +
-      '<label class="ur-f" data-konec-polje><span>Do</span><input type="date" data-konec value="' + escape_(v && v.konec ? v.konec : '') + '"></label>' +
+      '<label class="ur-f" data-konec-polje><span>Do</span><input type="date" data-konec' + (redna ? ' data-redna' : '') + ' value="' + escape_(v && v.konec ? v.konec : '') + '"></label>' +
       '<label class="ur-f"><span>Opomba za voznika</span><input type="text" data-opomba maxlength="200" value="' + escape_(v && v.opomba || '') + '"></label>' +
       '<div class="u-acts obr-akc"><p class="u-sub ur-msg" data-msg role="status" aria-live="polite"></p>' + (nova ? '' : '<button type="button" class="danger" data-brisi>Izbriši vožnjo</button>') + '<button type="button" data-preklici>Prekliči</button><button type="button" class="ur-save" data-shrani>' + (nova ? 'Dodaj' : 'Shrani') + '</button></div></div>';
     var g = function (s) { return box.querySelector(s); };
@@ -9788,9 +9925,11 @@
       dostIzbrisi(v, dostPonOpis(v));
     });
     g('[data-shrani]').addEventListener('click', async function () {
-      var btn = this, msg = g('[data-msg]'), org = g('[data-org]').value, pon = g('[data-pon]').value, zacetek = g('[data-zacetek]').value, konec = pon === 'ne' ? '' : g('[data-konec]').value;
+      var btn = this, msg = g('[data-msg]'), org = g('[data-org]').value, pon = g('[data-pon]').value, zP = g('[data-zacetek]'), kP = g('[data-konec]');
+      var zNi = datumNapaka(zP), kNi = pon !== 'ne' && (kP.value || datumSlab(kP)) ? datumNapaka(kP) : '', zacetek = zP.value, konec = pon === 'ne' ? '' : kP.value;
       if (!org) { napakaObr(msg, 'Izberi stranko.', g('[data-org]')); return; }
-      if (!zacetek) { napakaObr(msg, 'Izberi datum.', g('[data-zacetek]')); return; }
+      if (zNi) { napakaObr(msg, zNi === 'Vpiši datum.' ? 'Izberi datum.' : zNi, zP); return; }
+      if (kNi) { napakaObr(msg, kNi, kP); return; }
       var dnevi = (pon === 'tedensko' || pon === '2tedna') ? [].map.call(box.querySelectorAll('.dost-obr-dni .dost-dan.on'), function (b) { return +b.dataset.dan; }) : [];
       if ((pon === 'tedensko' || pon === '2tedna') && !dnevi.length) { napakaObr(msg, 'Izberi vsaj en dan.'); return; }
       var zap = { org_id: org, zacetek: zacetek, ura: g('[data-ura]').value || null, ponavljanje: pon, dnevi: dnevi, konec: konec || null, opomba: g('[data-opomba]').value.trim() || null };
@@ -10130,6 +10269,8 @@
     g('[data-shrani]').addEventListener('click', async function () {
       var btn = this, msg = g('[data-msg]'), org = g('[data-org]').value;
       if (!org) { napakaObr(msg, 'Izberi stranko.', g('[data-org]')); return; }
+      var dP = g('[data-datum]'), dNi = (dP.value || datumSlab(dP)) && datumNapaka(dP, 0);
+      if (dNi) { napakaObr(msg, dNi, dP); return; }
       var kos = kosovIz(g('[data-kosov]').value);
       var zapis = { org_id: org, datum: g('[data-datum]').value || (r ? r.datum : danes10()), vrsta: g('[data-vrsta]').value, artikel: g('[data-artikel]').value.trim() || null,
         kosov: kos > 0 ? kos : null, note_id: g('[data-list]').value || null, opis: g('[data-opis]').value.trim() || null };

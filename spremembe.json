@@ -1,5 +1,21 @@
 [
  {
+  "v": "5.29",
+  "d": "2026-12-31",
+  "c": "2026-12-31T21:24:17+01:00",
+  "t": [
+   "Datum s tipkovnico: »31 12« brez letnice je najbližji tak dan, januarja torej lanski december. Prej je list dobil december novega leta in ga na decembrski fakturi ni bilo.",
+   "Enako velja pri vnosu ur, gorivu, stroških, reklamacijah, vožnjah in cenah. Pri obdobjih je »do« prvi tak dan po »od«. Leto, ki ga vpišeš ali izbereš v koledarju, ostane.",
+   "Nov spremni list: datum lahko vtipkaš zadnji. Prej je kurzor po prvi števki skočil na prvi artikel in ostanek datuma je postal količina.",
+   "Številka s papirja ostane tudi, ko datum zamenja leto. Če je enaka predlagani, je potrjena brez dodatnega klika.",
+   "Neobstoječ datum (31. 11.) in leto z odvečno števko dobita sporočilo. Prej se je pri reklamaciji shranil današnji dan, vožnja pa je ostala brez konca.",
+   "Spremni list z datumom več kot teden dni naprej se ne shrani.",
+   "Klik takoj po vpisanem datumu velja: list se odpre, preklop Dan/Mesec se izvede.",
+   "Klik na spremni list velja tudi, če ga med osvežitvijo seznama pritisneš še enkrat.",
+   "Statistika: številka tekočega dne ne leži več čez sosednji stolpec."
+  ]
+ },
+ {
   "v": "5.28",
   "d": "2026-12-31",
   "c": "2026-12-31T16:48:37+01:00",

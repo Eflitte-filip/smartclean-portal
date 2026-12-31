@@ -15,3 +15,7 @@ in to, da noben spremni list ni štet dvakrat.
 `test/izmene.test.js` pokriva sestavljanje izmen iz prihodov in odhodov
 (pozabljena kartica, dolgi dnevi, izmena čez polnoč). Enako pravilo ima
 funkcija `punch`; ob spremembi popravi oba.
+
+`test/datum.test.js` pokriva datume, vtipkane brez leta (»31 12« je januarja
+lanski december), konec obdobja in vožnje ter leto s tipkarsko napako. Glavna
+pravila preveri za vsak dan štirih let.
