@@ -2770,6 +2770,10 @@ html[data-view] .pz-mreza .row .num::before{content:none;}
 .v5 .vu-vrste{display:flex;flex-direction:column;gap:10px;}
 .v5 .vu-izm{position:relative;display:grid;grid-template-columns:1fr 1fr 36px;gap:10px;align-items:end;padding:12px;border:1px solid var(--line);border-radius:var(--r-md);background:var(--bg);}
 .v5 .vu-izm.vu-poudari{border-color:var(--line-strong);}
+/* prazen dan: ponujena izmena še ni vpisana (bleda, črtkan rob); dotik nanjo ali »Dodaj izmeno« jo vpiše */
+.v5 .vu-izm.vu-ponudba{border-style:dashed;background:none;cursor:pointer;}
+.v5 .vu-ponudba :is(.vu-seg:not(:focus),.vu-dvo,.vu-kolo-i.on){color:var(--mid);font-weight:400;}
+.v5 .vu-ponudba .vu-x{visibility:hidden;}
 .v5 .vu-izm.napaka{border-color:var(--st-bad);}
 .v5 .vu-sk{min-width:0;display:flex;flex-direction:column;gap:6px;}
 .v5 .vu-sk-t{display:flex;align-items:center;justify-content:space-between;gap:6px;min-height:20px;font-size:var(--fs-12);color:var(--mid);}
@@ -2805,6 +2809,8 @@ html[data-view] .pz-mreza .row .num::before{content:none;}
 .v5 .vu-skupaj{margin:14px 2px 0;}
 .v5 .vu-dan-l{margin:0;border-width:1px;border-radius:var(--r-md);color:var(--ink);font-weight:500;}
 .v5 .vu-dan .pris-nav{width:var(--ctrl-h);height:var(--ctrl-h);}
+/* višina okna se z dnevom spreminja (ena izmena, dve …), zgornji rob in puščici za dan pa ostanejo na mestu */
+@media(min-width:561px){ .v5 .sc-modal-back > .sc-modal.vu-modal{--vu-vrh:max(0px,calc(50vh - 270px - var(--vrh)));margin-top:var(--vu-vrh);max-height:calc(100vh - 40px - var(--vrh) - var(--vu-vrh));max-height:calc(100dvh - 40px - var(--vrh) - var(--vu-vrh));} }
 .v5 .vu-brez button:focus-visible{outline:2px solid var(--ink);outline-offset:-2px;}
 @media(max-width:560px){
   .v5 .vu-izm{grid-template-columns:1fr 1fr 32px;gap:8px;padding:10px;}
@@ -3598,6 +3604,8 @@ html.sc-sam:has(.okno-back.show) #sc-vrh,html.sc-sam:has(.sc-modal-back.show) #s
 .v5 .sc-modal{transform:translate3d(0,14px,0) scale(.965);transition:transform .18s var(--gib-ven);}
 .v5 .sc-modal-back.show .sc-modal{transition:transform var(--gib-t4) var(--gib);}
 /* okno: ob zapiranju temno ozadje izgine hitreje od krčenja, da okno ne pristane na sivem */
+/* okno, ki se zapira, klikov ne lovi več: naslednji klik zadene stran pod njim (drugi klik dvojnega prestreže varovalo v portal.js) */
+:is(.okno-back,.sc-modal-back,.dok-lb):not(.show),:is(.okno-back,.sc-modal-back,.dok-lb):not(.show) *{pointer-events:none!important;}
 .okno-back:not(.show) .okno-zatemni{transition:opacity .16s ease,-webkit-backdrop-filter .16s ease,backdrop-filter .16s ease;}
 .v5 .sc-toast{transform:translate3d(-50%,18px,0) scale(.96);transition:opacity .16s ease,transform .2s var(--gib-ven);}
 .v5 .sc-toast.show{transform:translate3d(-50%,0,0);transition:opacity .26s ease,transform var(--gib-t4) var(--gib);}
@@ -4049,6 +4057,7 @@ html.sc-sam:has(.okno-back.show) #sc-vrh,html.sc-sam:has(.sc-modal-back.show) #s
 @media(max-width:560px){ .v5 .menu-order-panel{padding-left:16px;padding-right:16px;} }   /* isti rob kot kartica nastavitev nad njim */
 /* vnos ur: skupni čas v isti vrsti kot gumba (na najožjem zaslonu v svoji) */
 .v5 .vu-modal .vu-skupaj{flex:1 1 auto;margin:0;min-height:0;font-size:var(--fs-14);font-weight:600;white-space:nowrap;}
+.v5 .vu-modal .vu-skupaj.brez{color:var(--mid);font-weight:400;}
 @media(max-width:359px){
   .v5 .vu-modal .vu-skupaj{flex-basis:100%;}
   .v5 .vu-modal .vu-dan-t{font-size:var(--fs-14);white-space:nowrap;letter-spacing:-.01em;}

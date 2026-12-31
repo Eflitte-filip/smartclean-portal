@@ -464,10 +464,11 @@ document.querySelectorAll(".okno-back").forEach(function(back){
 /* Dvojni dotik: drugi na istem mestu (v 400 ms) ne velja, če je tam medtem druga plast, ker se je okno odprlo ali zaprlo. */
 (function(){
   var PLAST = ".okno-back,.sc-modal-back,.pin", zavrnjen = false, zadnji = null;
+  function zapira(b){ return !!b && b.matches(".okno-back.odprto:not(.show),.sc-modal-back.vidno:not(.show)"); }   // počasna naprava okno zapira dlje kot 400 ms
   function straza(e){
     if(!e.isTrusted || !e.detail) return;   // tipkovnica in skripte
     var p = e.target && e.target.closest ? e.target.closest(PLAST) : null, zdaj = performance.now(), cas = e.timeStamp > zdaj - 5000 && e.timeStamp <= zdaj ? e.timeStamp : zdaj;   // čas dotika, ne obdelave
-    var prej = !!zadnji && zadnji.p !== p && cas - zadnji.t < 400 && Math.abs(e.clientX - zadnji.x) < 24 && Math.abs(e.clientY - zadnji.y) < 24;
+    var prej = !!zadnji && zadnji.p !== p && (cas - zadnji.t < 400 || zapira(zadnji.p)) && Math.abs(e.clientX - zadnji.x) < 24 && Math.abs(e.clientY - zadnji.y) < 24;
     if(e.type === "mousedown") zavrnjen = prej; else { prej = prej || zavrnjen; zavrnjen = false; if(!prej) zadnji = { p: p, t: cas, x: e.clientX, y: e.clientY }; }
     if(prej){ e.preventDefault(); e.stopPropagation(); }
   }
@@ -600,7 +601,7 @@ function uporabiOsnutek(o){
 
 var IKO_X = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M17 7 7 17M7 7l10 10"/></svg>';
 var IKO_BRISI = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 5.5h10.5a1.5 1.5 0 0 1 1.5 1.5v10a1.5 1.5 0 0 1-1.5 1.5H9L3 12z"/><path d="m11.5 9.5 5 5M16.5 9.5l-5 5"/></svg>';
-function naVrh(){ $("vnosTelo").scrollTop = 0; try{ window.scrollTo(0, 0); }catch(_){} }
+function naVrh(){ $("vnosTelo").scrollTop = $("vnStranke").scrollTop = 0; try{ window.scrollTo(0, 0); }catch(_){} }
 function vnosNaslov(){
   var c = clientById(selectedId), e = editingId ? entryById(editingId) : null, b = $("strankaBtn");
   $("vnosNaslov").hidden = !!c; $("izbira").hidden = !!c; $("vnosTelo").hidden = !c; $("pocistiBtn").hidden = !c;
@@ -885,7 +886,7 @@ async function confirmReview(){
     var razkril = false;
     lines.forEach(function(l){ var a = c.artikli.find(function(x){ return x.id === l.id; }); if(a && a.vid === false){ a.vid = true; razkril = true; } });
     if(razkril) saveClients();
-    praznOsnutek(); osveziVse();
+    praznOsnutek(); osveziVse(); naVrh();
     $("rvT").textContent = "Spremni list " + ent.stevilka + " je shranjen"; $("rvTelo").innerHTML = pregledHtml(ent, true);
     $("rvPotrdiAkc").hidden = true; $("rvTiskAkc").hidden = false; $("rvEna").checked = false; _rvOd = Date.now();
     savePdfs(ent);

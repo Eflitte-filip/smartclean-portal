@@ -305,6 +305,8 @@ html.sirok .hist-h{flex:none;min-height:44px;margin:0;padding:24px 28px 16px;}
 .okno-back.odprto{display:flex;}
 .okno-zatemni{position:fixed;top:0;right:0;bottom:0;left:0;background:rgba(0,0,0,.42);opacity:0;transition:opacity .3s ease;pointer-events:none;}
 .okno-back.show .okno-zatemni{opacity:1;}
+/* okno, ki se zapira, dotikov ne lovi več: naslednji dotik zadene stran pod njim (drugi dotik dvojnega prestreže varovalo v app.js) */
+.okno-back:not(.show),.okno-back:not(.show) *,.sc-modal-back:not(.show),.sc-modal-back:not(.show) *{pointer-events:none!important;}
 .okno{position:relative;width:100%;max-width:560px;max-height:calc(100vh - 48px);max-height:calc(100dvh - 48px);display:flex;flex-direction:column;overflow:hidden;
   background:var(--surface);color:var(--ink);border:1px solid var(--line);border-radius:var(--radius);box-shadow:var(--shadow-lg);transform-origin:0 0;}
 .okno.ozko{max-width:400px;} .okno.siroko{max-width:760px;}

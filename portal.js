@@ -1036,7 +1036,7 @@
     OSEBJE = false,
     MOJEPODJETJE = null;
   var MOJPROFIL = {};
-  var APP_VERZIJA = '5.26 · BETA';
+  var APP_VERZIJA = '5.27 · BETA';
   // stran in koda iste različice; sicer (objava v teku, star predpomnilnik) enkrat znova na različico — brez zanke
   (function () {
     var v = APP_VERZIJA.split(' ')[0], k = 'sc-stara-stran';
@@ -3403,7 +3403,8 @@
       '<div class="vu-vrste"></div>' +
       '<button type="button" class="pris-int-add vu-dodaj">' + IKO_T_PLUS + 'Dodaj izmeno</button>' +
       '<div class="sc-modal-acts"><p class="ur-msg" data-msg></p><div class="vu-skupaj"></div><button type="button" class="sc-modal-btn ghost" data-no>Prekliči</button><button type="button" class="sc-modal-btn primary" data-yes>Shrani</button></div></div>';
-    var zapri = obrazecOkno(back);
+    var cilj = '', zaht = 0;   // dan, ki se še nalaga, in zadnja zahteva
+    var zapri = obrazecOkno(back, function () { zaht++; });
     var q = function (s) { return back.querySelector(s); };
     var lst = q('.vu-vrste'), msg = q('[data-msg]'), dIn = q('.vu-dan-in');
     function sporoci(t) { napakaObr(msg, t); }
@@ -3434,7 +3435,8 @@
       return r;
     }
     function vrste() { return [].slice.call(lst.querySelectorAll('.vu-izm')); }
-    function dotakni() { dotaknjeno = true; sporoci(''); osveziStanje(); }
+    function ponudba() { return lst.querySelector('.vu-ponudba'); }   // prazen dan: ponujena izmena, ki je nihče še ni potrdil
+    function dotakni() { var p = ponudba(); if (p) p.classList.remove('vu-ponudba'); dotaknjeno = true; sporoci(''); osveziStanje(); }
     function privzeta() {   // nova izmena: za zadnjo izmeno dneva, sicer 07:00–15:00 (danes: dokler traja, brez odhoda)
       var vs = vrste(), zad = vs.map(function (r) { return r._out || r._in; }).filter(Boolean).sort().pop();
       if (!vs.length && dan === danes10()) { var zdaj = hmLocal(new Date()); if (zdaj < '15:00') return { in: zdaj < '07:00' ? zdaj : '07:00', out: '' }; }
@@ -3448,17 +3450,16 @@
         r.querySelector('[data-k="out"] .vu-teku').textContent = t ? 'v teku' : 'ni odhoda';
         r.querySelector('.vu-odhod-t').textContent = b !== null && b < a ? 'Odhod · naslednji dan' : 'Odhod';
         r.querySelector('.vu-odhod-x').hidden = !(t && r._out && ix === vs.length - 1);   // odprta je lahko le zadnja izmena
-        if (r._in && b !== null && b !== a) sek += sekMed(cas(r._in, pd), cas(r._out, b < a));   // noč premika ure ima 23 ali 25 ur
+        if (r._in && b !== null && b !== a && r !== ponudba()) sek += sekMed(cas(r._in, pd), cas(r._out, b < a));   // noč premika ure ima 23 ali 25 ur
       });
-      q('.vu-skupaj').textContent = sek ? 'Skupaj ' + trajanjeH(sek) : '';
-      back.querySelector('[data-dan="1"]').disabled = dan >= danes10();
+      var sk = q('.vu-skupaj'), brez = !!ponudba(); sk.textContent = sek ? 'Skupaj ' + trajanjeH(sek) : brez ? 'Ni vpisa' : ''; sk.classList.toggle('brez', brez);
     }
+    function pokaziDan(d) { q('.vu-dan-t').textContent = vuDanNaziv(d); dIn.max = danes10(); dIn.value = d; back.querySelector('[data-dan="1"]').disabled = d >= danes10(); }
     function risiVrste(fokus) {
       lst.innerHTML = '';
       D.pari.forEach(function (p, i) { lst.appendChild(izmena(i, p.in ? hmLocal(p.in.ts) : '', p.out ? hmLocal(p.out.ts) : '')); });
-      if (!D.pari.length) { var pv = privzeta(); lst.appendChild(izmena('n0', pv.in, pv.out)); }   // privzeto ena izmena
-      q('.vu-dan-t').textContent = vuDanNaziv(dan); dIn.max = danes10(); dIn.value = dan;
-      dotaknjeno = false; sporoci(''); osveziStanje();
+      if (!D.pari.length) { var pv = privzeta(), pon = izmena('n0', pv.in, pv.out); pon.classList.add('vu-ponudba'); lst.appendChild(pon); }   // prazen dan: ponujena izmena
+      pokaziDan(dan); dotaknjeno = false; sporoci(''); osveziStanje();
       var el = null;
       if (fokus && fokus.id) { var ix = D.pari.findIndex(function (p) { return (p.in && p.in.id === fokus.id) || (p.out && p.out.id === fokus.id); }); if (ix >= 0) el = lst.querySelector('[data-i="' + ix + '"]'); }
       if (fokus && fokus.odhod) {   // »Odjavi«: odprta izmena dobi odhod = zdaj, pozabljena pa prihod + 8 h; ostane le še Shrani
@@ -3474,12 +3475,13 @@
     }
     function vpisiPrihod(r) { var m = (minut(r._out) + 960) % 1440; r._in = dvo(Math.floor(m / 60)) + ':' + dvo(m % 60); r._postaviPrihod(); dotakni(); }   // odhod − 8 h, pred polnočjo prejšnji dan
     // Menjava dneva: stare vrstice ostanejo (zbledele), dokler ne pridejo nove — brez praznega »Nalagam …«.
+    // Hitri kliki na puščico se seštejejo: datum sledi takoj, ure pa se pokažejo za zadnji izbrani dan.
     async function naloziDan(novDan) {
-      zaseden = true; lst.classList.add('vu-nalaga');
-      try { D = await vuNalozi(z.id, novDan); dan = novDan; }
-      catch (e) { dIn.value = dan; sporoci('Dneva ni bilo mogoče naložiti. ' + napakaBesedilo(e)); return; }
-      finally { zaseden = false; lst.classList.remove('vu-nalaga'); }
-      risiVrste();
+      var moj = ++zaht, nov; cilj = novDan; lst.classList.add('vu-nalaga'); pokaziDan(novDan); sporoci('');
+      try { nov = await vuNalozi(z.id, novDan); }
+      catch (e) { if (moj === zaht) { cilj = ''; lst.classList.remove('vu-nalaga'); pokaziDan(dan); sporoci('Dneva ni bilo mogoče naložiti. ' + napakaBesedilo(e)); } return; }
+      if (moj !== zaht) return;
+      D = nov; dan = novDan; cilj = ''; lst.classList.remove('vu-nalaga'); risiVrste();
     }
     // Shrani izbrani dan natanko tak, kot je v oknu (ure_shrani: vse ali nič). Vrne false ob napaki, sicer izbrisane izmene.
     async function shrani() {
@@ -3552,20 +3554,23 @@
     };
     back.querySelectorAll('[data-dan]').forEach(function (b) {
       b.addEventListener('click', function () {
-        var d = parseInt(b.dataset.dan, 10), n = vuDanPlus(dan, d), m = vuDanPlus(n, d);
+        var d = parseInt(b.dataset.dan, 10), n = vuDanPlus(cilj || dan, d), m = vuDanPlus(n, d);
         if (new Date(n + 'T12:00:00').getDay() === 0 && m <= danes10()) n = m;   // nedelja se preskoči (kot na listu za ure)
         pojdiNa(n);
       });
     });
-    datumVnos(dIn, function (v) { if (v && v !== dan && v <= danes10()) pojdiNa(v); else dIn.value = dan; });
+    datumVnos(dIn, function (v) { if (v && v !== (cilj || dan) && v <= danes10()) pojdiNa(v); else dIn.value = cilj || dan; });
     dIn.addEventListener('click', function () { try { if (dIn.showPicker) dIn.showPicker(); } catch (e) {} });   // računalnik: klik kjerkoli odpre koledar
     q('.vu-dodaj').addEventListener('click', function () {
+      if (cilj) return;   // vrstice se še menjajo
+      if (ponudba()) { dotakni(); return; }
       var n = 'n' + (q('.vu-vrste')._st = (q('.vu-vrste')._st || 0) + 1), pv = privzeta();
       var r = izmena(n, pv.in, pv.out); lst.appendChild(r); dotakni();
       setTimeout(function () { try { r.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); } catch (e) {} }, 30);
     });
     lst.addEventListener('click', function (e) {
       var r = e.target.closest('.vu-izm'); if (!r) return;
+      if (r === ponudba()) dotakni();
       var naUro = function (k) { var s = !VU_DOTIK && r.querySelector('[data-k="' + k + '"] .vu-seg'); if (s) s.focus(); };   // takoj za klikom se tipka ura
       if (e.target.closest('.vu-odhod-dodaj')) { vpisiOdhod(r); naUro('out'); return; }
       if (e.target.closest('.vu-prihod-dodaj')) { vpisiPrihod(r); naUro('in'); return; }
@@ -3573,11 +3578,11 @@
       if (e.target.closest('.vu-x')) { r.parentNode.removeChild(r); dotakni(); }
     });
     q('[data-yes]').addEventListener('click', async function () {
-      if (zaseden) return;
+      if (zaseden || cilj) return;
       // Shrani shrani, kar je v oknu (tudi privzeto izmeno praznega dne); brez sprememb samo zapre
       if (!dotaknjeno && !lst.querySelector('.vu-izm[data-i^="n"]')) { zapri(); return; }
       var iz = await shrani(); if (!iz) return;
-      zapri(); povej(iz, 'Ure so shranjene · ' + z.ime);
+      zapri(); povej(iz, 'Ure so shranjene · ' + z.ime + ' · ' + danKratko(dan));
     });
     risiVrste(opt.fokus);   // podatki so že naloženi
   }
@@ -5638,14 +5643,17 @@
     new MutationObserver(function (m) {
       m.forEach(function (x) { [].forEach.call(x.addedNodes, function (n) { if (n.nodeType === 1 && n.matches(PLAST)) odprto.set(n, performance.now()); }); });
     }).observe(document.body, { childList: true });
+    var zapira = function (b) { return !!b && b.isConnected && b.matches(PLAST) && !b.classList.contains('show'); };   // počasna naprava okno zapira dlje kot 400 ms
     var straza = function (e) {
       if (!e.isTrusted || !e.detail) return;
       var p = e.target && e.target.closest ? e.target.closest(PLAST + ',#side') : null, zdaj = performance.now(), cas = e.timeStamp > zdaj - 5000 && e.timeStamp <= zdaj ? e.timeStamp : zdaj;   // čas pritiska, ne obdelave
-      var prej = !!p && cas - (odprto.get(p) || -1e9) < 350 || !!zadnji && zadnji.p !== p && cas - zadnji.t < 400 && Math.abs(e.clientX - zadnji.x) < 20 && Math.abs(e.clientY - zadnji.y) < 20;
+      var prej = !!p && cas - (odprto.get(p) || -1e9) < 350 || !!zadnji && zadnji.p !== p && (cas - zadnji.t < 400 || zapira(zadnji.p)) && Math.abs(e.clientX - zadnji.x) < 20 && Math.abs(e.clientY - zadnji.y) < 20;
       if (e.type === 'mousedown') zavrnjen = prej; else { prej = prej || zavrnjen; zavrnjen = false; if (!prej) zadnji = { p: p, t: cas, x: e.clientX, y: e.clientY }; }
       if (prej) { e.preventDefault(); e.stopPropagation(); }
     };
     document.addEventListener('mousedown', straza, true); document.addEventListener('click', straza, true);
+    // Klik med zapiranjem okna velja strani pod njim: zapiranje se konča takoj, sicer se vrstica ne bi odprla
+    document.addEventListener('click', function (e) { if (!e.defaultPrevented && _okno && _okno.zapiram && _okno.koncaj) _okno.koncaj(); }, true);
   })();
   // Dotik ob odprtem izbirniku, meniju ali seznamu obvestil ga le zapre: vrstice ali gumba pod prstom ne sproži (kot v sistemu)
   (function () {
@@ -5882,6 +5890,7 @@
       else if (!takoj && _stipko && o.fok && !fokVrni(o.fok)) _fok = o.fok;   // izbrisan zapis: naprej z naslednjim
       if (o.obZaprtju) { try { o.obZaprtju(k); } catch (e) {} }
     };
+    o.koncaj = konec;
     if (takoj || _zgo.gib || oknoMirno() || !o.panel.animate) { konec(); return; }
     o.back.classList.remove('show');
     if (o.pojav && !tipk) {   // okno iz gumba +: odide tako, kot je prišlo (izhod pogovornih oken portala)
@@ -9821,7 +9830,7 @@
   function reklOdprtih(n) { var m = n % 100; return stevilo(n) + (m === 1 ? ' odprta' : m === 2 ? ' odprti' : (m === 3 || m === 4) ? ' odprte' : ' odprtih'); }
   function reklPoId(id) { return (REKL || []).filter(function (x) { return x.id === id; })[0] || null; }
   function reklListSt(r) { var l = r && r.note_id && LISTI.filter(function (x) { return x.id === r.note_id; })[0]; return l ? l.number : ''; }
-  function reklKosi(r) { return r.kosov ? r.kosov + '\u00a0×\u00a0' + (r.artikel || 'kos') : (r.artikel || ''); }
+  function reklKosi(r) { return r.kosov && r.artikel ? r.kosov + '\u00a0×\u00a0' + r.artikel : r.kosov ? sklonKosov(r.kosov) : (r.artikel || ''); }
   var REKL_STOLPCI = 'id,org_id,note_id,datum,vrsta,artikel,kosov,opis,slike,stanje,resitev,resena_at,resil,avtor,created_at';
   function reklRed(a, b) { return String(b.datum).localeCompare(String(a.datum)) || String(b.created_at).localeCompare(String(a.created_at)); }
   function reklVpisi(r) { REKL = (REKL || []).filter(function (x) { return x.id !== r.id; }).concat([r]).sort(reklRed); }
@@ -10131,7 +10140,7 @@
      Namestitveni paket leži poleg spletne različice, ne v kodi portala.
      Če ga še ni, to tu tudi piše — namesto strani 404. */
   // ?v= ob vsaki novi različici aplikacije (aplikacija/zgradi.py): brskalnik in predpomnilnik vzameta nov paket.
-  var APK_POT = 'tablica/Pralnica-sync.apk?v=11.19';
+  var APK_POT = 'tablica/Pralnica-sync.apk?v=11.20';
   var RFID_APK_POT = 'rfid/SmartClean-RFID.apk?v=1.10';   // aplikacija-rfid/zgradi.py (VERZIJA)
 
   function risiAplikacijo() {
@@ -11195,7 +11204,7 @@
     (CLANI_VSI || []).forEach(function (a) { if (a.org_id === orgId) zdajIme[a.id] = a.name; });
     akt.forEach(function (k) { var ime = zdajIme[k.article_id] || k.naziv, g = po[ime] || (po[ime] = { n: 0, pr: 0 }); g.n++; g.pr += k.pranj || 0; if (rfPogresan(k)) pog++; });
     var imena = Object.keys(po).sort(function (a, b) { return po[b].n - po[a].n; });
-    el.innerHTML = '<div class="str-rfid-h"><span class="sec-h">Perilo s čipi</span><span class="u-sub">' + sklonKosov(akt.length) + (pog ? ' · pogrešani ' + pog : '') + '</span></div>' +
+    el.innerHTML = '<div class="str-rfid-h"><span class="sec-h">Perilo s čipi</span><span class="u-sub">' + sklonKosov(akt.length) + (pog ? ' · ' + sklonPogresanih(pog) : '') + '</span></div>' +
       imena.map(function (i) { return '<div class="str-rfid-v"><span>' + escape_(i) + '</span><span class="u-sub">' + stevilo(po[i].n) + ' · povprečno ' + sklonPranj(Math.round(po[i].pr / po[i].n)) + '</span></div>'; }).join('') +
       '<p class="art-cenik-hint"><button type="button" class="art-to-cenik" data-rf-odpri>Odpri v Perilu ›</button></p>';
     el.querySelector('[data-rf-odpri]').addEventListener('click', function (e) {

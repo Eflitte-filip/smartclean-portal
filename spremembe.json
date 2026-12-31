@@ -1,5 +1,18 @@
 [
  {
+  "v": "5.27",
+  "d": "2026-12-31",
+  "c": "2026-12-31T13:00:58+01:00",
+  "t": [
+   "Vnos ur: prazen dan ima bledo ponujeno izmeno in napis »Ni vpisa«. Prej je bila videti kot že vpisana.",
+   "Vnos ur: puščici za dan ostaneta na mestu, hitri kliki se seštejejo, sporočilo po shranjevanju pove tudi dan.",
+   "Naslednji klik velja takoj, tudi če se prejšnje okno še zapira. Enako na tablici, C72 in pri vozniku.",
+   "Tablica 11.20: pri hitrem vnosu se ne izgubi nobena količina več, po shranjenem listu so stranke spet od začetka.",
+   "Prisotnost: ročni vpis nadomesti samo svoj žig. Drugi žigi, ki so na terminalu čakali na povezavo, se vpišejo.",
+   "C72: list se natisne skupaj z naslednjim tudi, če strežnik pol minute ne odgovori."
+  ]
+ },
+ {
   "v": "5.26",
   "d": "2026-12-31",
   "c": "2026-12-31T11:34:05+01:00",

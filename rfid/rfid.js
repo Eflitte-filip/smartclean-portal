@@ -309,10 +309,11 @@
   // Dvojni dotik: drugi na istem mestu (v 400 ms) ne velja, če je tam medtem druga plast, ker se je okno odprlo ali zaprlo.
   (function () {
     var PLAST = '.sc-modal-back,.rfa-pin', zavrnjen = false, zadnji = null;
+    function zapira(b) { return !!b && b.isConnected && b.matches('.sc-modal-back:not(.show)'); }   // počasna naprava okno zapira dlje kot 400 ms
     function straza(e) {
       if (!e.isTrusted || !e.detail) return;   // tipkovnica in skripte
       var p = e.target && e.target.closest ? e.target.closest(PLAST) : null, zdaj = performance.now(), cas = e.timeStamp > zdaj - 5000 && e.timeStamp <= zdaj ? e.timeStamp : zdaj;   // čas dotika, ne obdelave
-      var prej = !!zadnji && zadnji.p !== p && cas - zadnji.t < 400 && Math.abs(e.clientX - zadnji.x) < 24 && Math.abs(e.clientY - zadnji.y) < 24;
+      var prej = !!zadnji && zadnji.p !== p && (cas - zadnji.t < 400 || zapira(zadnji.p)) && Math.abs(e.clientX - zadnji.x) < 24 && Math.abs(e.clientY - zadnji.y) < 24;
       if (e.type === 'mousedown') zavrnjen = prej; else { prej = prej || zavrnjen; zavrnjen = false; if (!prej) zadnji = { p: p, t: cas, x: e.clientX, y: e.clientY }; }
       if (prej) { e.preventDefault(); e.stopPropagation(); }
     }
@@ -1116,7 +1117,7 @@
     if (napaka) {
       // ključ je že porabila druga vsebina (izpad, nato spremenjeno skeniranje): nov ključ; že oddano ujame preverjanje
       if (/kljuc_porabljen/.test(String(napaka.message || '')) && !poskus) { RF.kljuc = rfKljuc(); rfShrani(); return rfPotrdiIzvedi(true, 1, izbor); }
-      if (odd && !napaka.code) { RF.izgubljen = { epcs: epcs, cas: Date.now() }; rfShrani(); }
+      if (odd && (!napaka.code || jeOmrezna(napaka))) { RF.izgubljen = { epcs: epcs, cas: Date.now() }; rfShrani(); }
       zvNapaka(); toast(napakaBesedilo(napaka)); if (napaka.code === '42501') rfBrezDostopa();
       return;
     }
@@ -1156,6 +1157,7 @@
     // vse je že oddano: pokaži obstoječe liste (lahko se natisnejo znova); čipi, prebrani med klicem, ostanejo
     var listi = [];
     ze.forEach(function (z) { (z.listi || []).forEach(function (l) { listi.push({ org: z.org, note: l.note, stevilka: l.stevilka, kosov: (z.listi || []).length === 1 ? z.kosov : null }); }); });
+    if (rfIzgubljeni(ze).length) RF.izgubljen = null;   // prikazan je, z naslednjim ga ni treba več tiskati
     rfOdstraniPoslane(izbor.posnetek);
     RF.rezultat = { listi: listi, ze: true }; rfRisi();
   }
@@ -1849,7 +1851,7 @@
   /* ══════════ NOVA RAZLIČICA ══════════
      C72 je lahko odprt ves dan: ko je objavljena nova različica, se aplikacija naloži znova, a le, ko miruje
      (brez skeniranja, okna, rezultata in branja) — nič se ne izgubi. */
-  var RF_VER = '5.26';   // ob objavi enako kot APP_VERZIJA v portalu (prvi »v« v spremembe.json)
+  var RF_VER = '5.27';   // ob objavi enako kot APP_VERZIJA v portalu (prvi »v« v spremembe.json)
   async function rfPreveriRazlicico() {
     try {
       var r = await _izvFetch('../spremembe.json?v=' + Date.now(), { cache: 'no-store' }); if (!r.ok) return;

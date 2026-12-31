@@ -158,31 +158,12 @@ Deno.serve(async (req) => {
   };
   if (!emp.data || emp.data.org_id !== t.data.org_id) return await zavrni(null);
 
-  // Terminal je bil brez povezave, medtem pa je nekdo ure vpisal ročno: žig do ene ure stran od takega vpisa je isti
-  // prihod ali odhod in velja ročni vpis. Sicer bi 6:03 zaključil izmeno, vpisano od 6:00, in osem ur bi postalo tri minute.
-  if (tsIso) {
-    const t0 = Date.parse(tsIso), ura = 3600 * 1000;
-    const rocni = await sb
-      .from("att_events")
-      .select("id")
-      .eq("employee_id", emp.data.id)
-      .eq("source", "manual")
-      .gt("created_at", tsIso)
-      .gte("ts", new Date(t0 - ura).toISOString())
-      .lte("ts", new Date(t0 + ura).toISOString())
-      .limit(1);
-    if (rocni.error) return json({ ok: false, error: "db_error" }, 500);
-    if (rocni.data.length) {
-      const { error } = await sb.from("audit_log").insert({ kdo_ime: "Terminal", razdelek: "Prisotnost", akcija: "Žig ni upoštevan", opis: emp.data.ime + " · " + kdaj("numeric") + " · ure so vpisane ročno" });
-      if (error) console.error("dnevnik", error);
-      return json({ ok: false, error: "rocno" }, 200);
-    }
-  }
+  const COOLDOWN_SEK = 60;   // najmanjši razmik med žigoma iste kartice
 
   // 5) določi type (in/out) iz zadnjega dogodka zaposlenega
   const zadnji = await sb
     .from("att_events")
-    .select("type, ts")
+    .select("id, type, ts, source, created_at, nonce")
     .eq("employee_id", emp.data.id)
     .lte("ts", tsIso || new Date().toISOString())
     .order("ts", { ascending: false })
@@ -199,12 +180,56 @@ Deno.serve(async (req) => {
   const prihod = zadnji.data?.type === "in" ? new Date(zadnji.data.ts).getTime() : null;
   const naDelu = prihod !== null &&
     casTapa - prihod <= (danLj(prihod) === danLj(casTapa) ? 16 : 12) * 3600 * 1000;
+  const type = naDelu ? "out" : "in";
+
+  // Terminal je bil brez povezave, medtem pa je nekdo ure vpisal ročno. Žig do ene ure stran od takega vpisa je isti prihod
+  // ali odhod in velja ročni vpis: sicer bi 6:03 zaključil izmeno, vpisano od 6:00, in osem ur bi postalo tri minute.
+  // En vpis nadomesti en žig (v nonce si zapomni njegov nonce in čas): drugi žig v isti uri je nov dogodek, razen če je tik
+  // ob vpisu ali le dvojni prislon.
+  // Žig pred vpisom velja za istega, če bi dal enako vrsto (dva prihoda ali odhoda zapored).
+  if (tsIso) {
+    const ura = 3600 * 1000, tik = 10 * 60 * 1000;
+    const potem = await sb
+      .from("att_events")
+      .select("id, type, ts, source, created_at, nonce")
+      .eq("employee_id", emp.data.id)
+      .gt("ts", tsIso)
+      .lte("ts", new Date(casTapa + ura).toISOString())
+      .order("ts", { ascending: true })
+      .order("type", { ascending: false })   // odhod in prihod ob istem času: najprej odhod
+      .limit(1)
+      .maybeSingle();
+    if (potem.error) return json({ ok: false, error: "db_error" }, 500);
+    type Vpis = { id: string; type: string; ts: string; source: string; created_at: string; nonce: string | null };
+    const stran = (v: Vpis) => Math.abs(Date.parse(v.ts) - casTapa);
+    const rocni = (v: Vpis | null) => !!v && v.source === "manual" && Date.parse(v.created_at) > casTapa && stran(v) <= ura;
+    const pred = zadnji.data as Vpis | null, za = potem.data as Vpis | null, isti: Vpis[] = [];
+    const njegov = (v: Vpis) => (v.nonce || "").split(" ")[0] === nonce;
+    const dvojni = (v: Vpis) => Math.abs(casTapa - Date.parse((v.nonce || "").split(" ")[1])) < COOLDOWN_SEK * 1000;
+    if (pred && rocni(pred) && (stran(pred) < tik || !pred.nonce || njegov(pred) || dvojni(pred))) isti.push(pred);
+    if (za && rocni(za) && (stran(za) < tik || za.type === type)) isti.push(za);
+    isti.sort((a, b) => stran(a) - stran(b));
+    const vpis = isti[0];
+    if (vpis) {
+      const ponovljen = njegov(vpis);   // ta žig je že v dnevniku, izgubil se je le odgovor
+      // odhod precej pred vpisanim je lahko tudi krajši izhod: vpisani še čaka na svoj žig
+      if (!vpis.nonce && (vpis === pred || stran(vpis) < tik || vpis.type === "in")) {
+        const { error } = await sb.from("att_events").update({ nonce: nonce + " " + tsIso }).eq("id", vpis.id);
+        if (error) return json({ ok: false, error: "db_error" }, 500);   // žig ostane v vrsti
+      }
+      if (!ponovljen) {
+        const { error } = await sb.from("audit_log").insert({ kdo_ime: "Terminal", razdelek: "Prisotnost", akcija: "Žig ni upoštevan", opis: emp.data.ime + " · " + kdaj("numeric") + " · ure so vpisane ročno" });
+        if (error) console.error("dnevnik", error);
+      }
+      return json({ ok: false, error: "rocno" }, 200);
+    }
+  }
+
   // izklopljena oseba sme le še zaključiti začeto izmeno (tudi z žigom, ki je čakal brez povezave)
   if (!emp.data.active && !naDelu) return await zavrni(emp.data.ime);
 
   // 5a) varovalka: če je ista oseba tapnila pred manj kot 60 s, NE beleži
   //     (prepreči nehoteno prihod+odhod ob dvojnem prislonu iste kartice)
-  const COOLDOWN_SEK = 60;
   if (zadnji.data && zadnji.data.ts) {
     const razmik = (casTapa - new Date(zadnji.data.ts).getTime()) / 1000;
     if (razmik < COOLDOWN_SEK) {
@@ -216,8 +241,6 @@ Deno.serve(async (req) => {
       }, 200);
     }
   }
-
-  const type = naDelu ? "out" : "in";
 
   // 6) zapiši dogodek s STREŽNIŠKIM časom (ts privzeto now())
   const ins = await sb

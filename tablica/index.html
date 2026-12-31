@@ -366,6 +366,8 @@ html.sirok .hist-h{flex:none;min-height:44px;margin:0;padding:24px 28px 16px;}
 .okno-back.odprto{display:flex;}
 .okno-zatemni{position:fixed;top:0;right:0;bottom:0;left:0;background:rgba(0,0,0,.42);opacity:0;transition:opacity .3s ease;pointer-events:none;}
 .okno-back.show .okno-zatemni{opacity:1;}
+/* okno, ki se zapira, dotikov ne lovi več: naslednji dotik zadene stran pod njim (drugi dotik dvojnega prestreže varovalo v app.js) */
+.okno-back:not(.show),.okno-back:not(.show) *,.sc-modal-back:not(.show),.sc-modal-back:not(.show) *{pointer-events:none!important;}
 .okno{position:relative;width:100%;max-width:560px;max-height:calc(100vh - 48px);max-height:calc(100dvh - 48px);display:flex;flex-direction:column;overflow:hidden;
   background:var(--surface);color:var(--ink);border:1px solid var(--line);border-radius:var(--radius);box-shadow:var(--shadow-lg);transform-origin:0 0;}
 .okno.ozko{max-width:400px;} .okno.siroko{max-width:760px;}
@@ -683,7 +685,7 @@ html.sc-sam.sc-pod-uro[data-theme="light"] #sc-vrh{background:#0a0a0a;}
    Podatki ostanejo v istih ključih kot v prejšnjih različicah (pralnica:*),
    zato posodobitev ne izgubi ničesar.
    ══════════════════════════════════════════════════════════════════════ */
-var VARIANTA = "tablica", APP_VERZIJA = "11.19";
+var VARIANTA = "tablica", APP_VERZIJA = "11.20";
 var DOK_BIZ = ["BSMART d.o.o.", "Škalska cesta 6, 3210 Slovenske Konjice", "+386 41 209 676", "+386 68 693 988", "blanka.kovacic1@gmail.com"];
 var PRIVZETI_PORTAL = "https://anrhtgbckxrccnafcmsz.supabase.co";
 var PRIVZETI_KLJUC = "sb_publishable_LYMbUOYW2IFz4NxgvjXLOg_PJ2-qpS4";   // javni ključ (RLS varuje podatke)
@@ -1139,10 +1141,11 @@ document.querySelectorAll(".okno-back").forEach(function(back){
 /* Dvojni dotik: drugi na istem mestu (v 400 ms) ne velja, če je tam medtem druga plast, ker se je okno odprlo ali zaprlo. */
 (function(){
   var PLAST = ".okno-back,.sc-modal-back,.pin", zavrnjen = false, zadnji = null;
+  function zapira(b){ return !!b && b.matches(".okno-back.odprto:not(.show),.sc-modal-back.vidno:not(.show)"); }   // počasna naprava okno zapira dlje kot 400 ms
   function straza(e){
     if(!e.isTrusted || !e.detail) return;   // tipkovnica in skripte
     var p = e.target && e.target.closest ? e.target.closest(PLAST) : null, zdaj = performance.now(), cas = e.timeStamp > zdaj - 5000 && e.timeStamp <= zdaj ? e.timeStamp : zdaj;   // čas dotika, ne obdelave
-    var prej = !!zadnji && zadnji.p !== p && cas - zadnji.t < 400 && Math.abs(e.clientX - zadnji.x) < 24 && Math.abs(e.clientY - zadnji.y) < 24;
+    var prej = !!zadnji && zadnji.p !== p && (cas - zadnji.t < 400 || zapira(zadnji.p)) && Math.abs(e.clientX - zadnji.x) < 24 && Math.abs(e.clientY - zadnji.y) < 24;
     if(e.type === "mousedown") zavrnjen = prej; else { prej = prej || zavrnjen; zavrnjen = false; if(!prej) zadnji = { p: p, t: cas, x: e.clientX, y: e.clientY }; }
     if(prej){ e.preventDefault(); e.stopPropagation(); }
   }
@@ -1275,7 +1278,7 @@ function uporabiOsnutek(o){
 
 var IKO_X = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M17 7 7 17M7 7l10 10"/></svg>';
 var IKO_BRISI = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 5.5h10.5a1.5 1.5 0 0 1 1.5 1.5v10a1.5 1.5 0 0 1-1.5 1.5H9L3 12z"/><path d="m11.5 9.5 5 5M16.5 9.5l-5 5"/></svg>';
-function naVrh(){ $("vnosTelo").scrollTop = 0; try{ window.scrollTo(0, 0); }catch(_){} }
+function naVrh(){ $("vnosTelo").scrollTop = $("vnStranke").scrollTop = 0; try{ window.scrollTo(0, 0); }catch(_){} }
 function vnosNaslov(){
   var c = clientById(selectedId), e = editingId ? entryById(editingId) : null, b = $("strankaBtn");
   $("vnosNaslov").hidden = !!c; $("izbira").hidden = !!c; $("vnosTelo").hidden = !c; $("pocistiBtn").hidden = !c;
@@ -1560,7 +1563,7 @@ async function confirmReview(){
     var razkril = false;
     lines.forEach(function(l){ var a = c.artikli.find(function(x){ return x.id === l.id; }); if(a && a.vid === false){ a.vid = true; razkril = true; } });
     if(razkril) saveClients();
-    praznOsnutek(); osveziVse();
+    praznOsnutek(); osveziVse(); naVrh();
     $("rvT").textContent = "Spremni list " + ent.stevilka + " je shranjen"; $("rvTelo").innerHTML = pregledHtml(ent, true);
     $("rvPotrdiAkc").hidden = true; $("rvTiskAkc").hidden = false; $("rvEna").checked = false; _rvOd = Date.now();
     savePdfs(ent);
